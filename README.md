@@ -72,7 +72,7 @@ for a category you have checked by hand.
 
     cp share/forbidden.txt.example share/forbidden.txt
 
-`share/forbidden.txt` is gitignored — the real tokens are yours.
+`share/forbidden.txt` is gitignored; the real tokens are yours.
 
 ## Container isolation
 
