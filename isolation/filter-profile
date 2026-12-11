@@ -1,14 +1,28 @@
 #!/usr/bin/env -S python3 -I
-"""filter-profile SRC_AGENT_DIR PROVIDER DST_DIR
+"""filter-profile SRC_AGENT_DIR PROVIDER DST_DIR [EGRESS_FILE]
 
 Write the smallest pi profile a containerized pod needs: auth.json with only
 PROVIDER's credential, minus any refresh token (the container gets a
 short-lived access token, never a long-lived one), and, for custom
 providers, models.json with only PROVIDER's entry, loopback base URLs
 rewritten to host.docker.internal. Nothing else from SRC is copied.
+
+With EGRESS_FILE, also write the host:port pairs the provider needs, one per
+line, for isolation/egress-proxy.py.
 """
 import json, os, sys, time
 src, provider, dst = sys.argv[1:4]
+egress_file = sys.argv[4] if len(sys.argv) > 4 else None
+# built-in providers: the hosts their API calls go to
+BUILTIN_EGRESS = {
+    "openai-codex": ["chatgpt.com:443"],
+    "openai": ["api.openai.com:443"],
+    "anthropic": ["api.anthropic.com:443"],
+    "openrouter": ["openrouter.ai:443"],
+    "google": ["generativelanguage.googleapis.com:443"],
+    "groq": ["api.groq.com:443"],
+    "xai": ["api.x.ai:443"],
+}
 def load(name):
     try:
         with open(os.path.join(src, name)) as f:
@@ -40,3 +54,13 @@ if models:
         json.dump({"providers": {provider: models}}, f)
 if not auth and not (models or {}).get("apiKey"):
     sys.exit(f"pod: no credential for provider {provider} in {src}")
+if egress_file:
+    from urllib.parse import urlsplit
+    hosts = list(BUILTIN_EGRESS.get(provider, []))
+    if models and models.get("baseUrl"):
+        u = urlsplit(models["baseUrl"])
+        hosts.append(f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}")
+    if not hosts:
+        sys.exit(f"pod: no known egress hosts for provider {provider}; set POD_EGRESS_EXTRA")
+    with open(egress_file, "w") as f:
+        f.write("\n".join(hosts) + "\n")

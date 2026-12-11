@@ -103,7 +103,13 @@ piargs=("${TOOLARG[@]}" --model "$model" --system-prompt "$system"$'\n' -- "${at
 cmd=(pi "${ISOLATE[@]}" "${piargs[@]}")
 
 POD_IMAGE="basilisk-pod:$(cat "$ROOT/isolation/Dockerfile" "$ROOT/isolation/pod-entry" | shasum -a 256 | cut -c1-12)"
-CONTAINER_ARGS=(--rm -i --read-only --network bridge
+PROXY_IMAGE="basilisk-pod-proxy:$(cat "$ROOT/isolation/proxy.Dockerfile" "$ROOT/isolation/egress-proxy.py" | shasum -a 256 | cut -c1-12)"
+podnet="pod-net-$name-$$"; proxy="pod-proxy-$name-$$"
+# the pod sits on an --internal network with no route out; its only way out
+# is the allowlisting proxy, which is also on the default bridge
+CONTAINER_ARGS=(--rm -i --read-only --network "$podnet"
+  -e HTTPS_PROXY="http://$proxy:3128" -e HTTP_PROXY="http://$proxy:3128" -e NO_PROXY=
+  -e NODE_USE_ENV_PROXY=1 -e NODE_NO_WARNINGS=1
   --tmpfs /pod:rw,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
   --tmpfs /home/pod:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m
@@ -127,13 +133,24 @@ rc=0
 if [ "$POD_ISOLATION" = container ]; then
   command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "POD_ISOLATION=container needs a running Docker daemon"
   docker image inspect "$POD_IMAGE" >/dev/null 2>&1 || docker build -q -t "$POD_IMAGE" "$ROOT/isolation" >&2
+  docker image inspect "$PROXY_IMAGE" >/dev/null 2>&1 || docker build -q -t "$PROXY_IMAGE" -f "$ROOT/isolation/proxy.Dockerfile" "$ROOT/isolation" >&2
   # filtered profile: only the selected provider's credential (no refresh
   # token) and, for custom providers, only that provider's models.json entry
   mkdir "$work/.agent"
-  POD_TIMEOUT="$POD_TIMEOUT" "$ROOT/isolation/filter-profile" "$POD_AGENT_DIR" "${model%%/*}" "$work/.agent" || exit 64
+  # the allowlist is kept next to out.txt as a record of what the pod could reach
+  egress="$out/egress.allow"
+  POD_TIMEOUT="$POD_TIMEOUT" "$ROOT/isolation/filter-profile" "$POD_AGENT_DIR" "${model%%/*}" "$work/.agent" "$egress" || exit 64
+  egress_allow="$(tr '\n' ',' < "$egress")${POD_EGRESS_EXTRA:-}"
+  cleanup(){ docker rm -f "$proxy" >/dev/null 2>&1 || true; docker network rm "$podnet" >/dev/null 2>&1 || true; rm -rf "$work"; }
+  trap cleanup EXIT
+  docker network create --internal "$podnet" >/dev/null
+  docker run -d --name "$proxy" --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --memory 128m --pids-limit 64 -e POD_EGRESS_ALLOW="$egress_allow" "$PROXY_IMAGE" >/dev/null
+  docker network connect "$podnet" "$proxy"
   cname="pod-$name-$$"
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$work" -cf - . | docker run --name "$cname" "${CONTAINER_ARGS[@]}" "$POD_IMAGE" "${piargs[@]}" > "$out/out.txt" 2>&1 || rc=$?
   docker rm -f "$cname" >/dev/null 2>&1 || true
+  docker logs "$proxy" > "$out/egress.log" 2>&1 || true
 else
   ( cd "$work" && exec perl -e 'alarm shift; exec @ARGV' "$POD_TIMEOUT" "${cmd[@]}" ) </dev/null > "$out/out.txt" 2>&1 || rc=$?
 fi

@@ -88,12 +88,19 @@ changes.
 - **Locked down.** Read-only root, tmpfs work dirs, `--cap-drop ALL`,
   `no-new-privileges`, memory, CPU and pid limits, `--rm`.
 
+- **Egress allowlist.** The pod sits on its own `--internal` Docker
+  network with no route out. Its only exit is `isolation/egress-proxy.py`,
+  which tunnels only to the provider's host:port pairs (from
+  `isolation/filter-profile`, plus `POD_EGRESS_EXTRA`) and refuses
+  everything else. Decisions are logged to `pods/NAME/egress.log`.
+
 What it does **not** protect yet:
 
-- **Network egress is open.** A provider allowlist proxy is the next step.
-  Until it lands, bash, edit and write stay refused in container mode too,
-  because an agent with a shell could send the access token or the staged
-  files anywhere.
+- bash, edit and write stay refused in container mode until a later
+  change unlocks them with their own tests.
+- The provider's own host is reachable, so an agent could still send what
+  it was given back to that provider. That is the channel the pod exists
+  to use.
 - The agent still sees everything you stage, and the provider sees
   everything sent to it. The scanner is still the main wall.
 - All OrbStack/Docker Desktop containers share one Linux VM. A container
@@ -110,6 +117,7 @@ What it does **not** protect yet:
 | `POD_TIMEOUT` | seconds before the agent is killed (default 900) |
 | `POD_ISOLATION` | `none` (default, pi on the host) or `container` |
 | `POD_MEMORY` | container memory limit (default `1g`) |
+| `POD_EGRESS_EXTRA` | extra comma-separated host:port pairs the container may reach |
 | `POD_MODEL` | default external agent when `--model` is omitted |
 | `POD_AGENT_DIR` | runner profile directory (default `~/.pi/agent`) |
 

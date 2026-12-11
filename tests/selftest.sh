@@ -10,7 +10,8 @@
 #   4. end to end: a pod run against a local capture server (no network)
 #      sends no tools, no context files, no skills and no local paths;
 #   5. container mode ships one provider's access token only, mounts no
-#      host path, and leaks nothing (skipped without Docker).
+#      host path, leaks nothing, and can reach only allowlisted hosts
+#      through the egress proxy (skipped without Docker).
 # All data is synthetic. No external agent is launched.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -152,7 +153,35 @@ if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi 
   else
     python3 -I "$ROOT/tests/capture/assert_clean.py" "$log" "$HOME" "$ROOT" /pod && ok || bad "container e2e: request leaked context (see above)"
   fi
-  [ -z "$(docker ps -aq --filter name=pod-t-)" ] && ok || bad "container e2e left a container behind"
+  [ -z "$(docker ps -aq --filter name=pod-)" ] && ok || bad "container e2e left a container behind"
+
+  # egress: through the proxy only allowlisted host:port pairs are reachable,
+  # and the internal network has no direct route out
+  pimg="basilisk-pod:$(cat "$ROOT/isolation/Dockerfile" "$ROOT/isolation/pod-entry" | shasum -a 256 | cut -c1-12)"
+  ximg="basilisk-pod-proxy:$(cat "$ROOT/isolation/proxy.Dockerfile" "$ROOT/isolation/egress-proxy.py" | shasum -a 256 | cut -c1-12)"
+  docker image inspect "$ximg" >/dev/null 2>&1 || docker build -q -t "$ximg" -f "$ROOT/isolation/proxy.Dockerfile" "$ROOT/isolation" >/dev/null
+  enet="pod-net-t-egress-$$"; eprx="pod-proxy-t-egress-$$"; eport=$((20000 + RANDOM % 20000))
+  python3 "$ROOT/tests/capture/capture_server.py" "$eport" "$tmp/egress-capture.jsonl" & esp=$!
+  docker network create --internal "$enet" >/dev/null
+  docker run -d --name "$eprx" --read-only --cap-drop ALL -e POD_EGRESS_ALLOW="host.docker.internal:$eport" "$ximg" >/dev/null
+  docker network connect "$enet" "$eprx"; sleep 1
+  probe=$(docker run --rm --network "$enet" --read-only --cap-drop ALL --user 10001:10001 \
+    -e HTTPS_PROXY="http://$eprx:3128" -e HTTP_PROXY="http://$eprx:3128" -e NODE_USE_ENV_PROXY=1 -e NODE_NO_WARNINGS=1 \
+    --entrypoint node "$pimg" -e '
+const net = require("net");
+const t = (u) => fetch(u, {signal: AbortSignal.timeout(8000)}).then(r => "status-" + r.status, e => "blocked");
+const direct = () => new Promise(res => { const s = net.connect({host: "1.1.1.1", port: 443, timeout: 4000});
+  s.on("connect", () => { s.destroy(); res("open"); }); s.on("error", () => res("blocked")); s.on("timeout", () => { s.destroy(); res("blocked"); }); });
+(async () => console.log(["allowed=" + await t("http://host.docker.internal:'"$eport"'/v1/models"),
+  "https=" + await t("https://example.com/"), "http=" + await t("http://example.com/"),
+  "direct=" + await direct()].join(" ")))();' 2>&1)
+  docker rm -f "$eprx" >/dev/null 2>&1; docker network rm "$enet" >/dev/null 2>&1; kill "$esp" 2>/dev/null; wait "$esp" 2>/dev/null
+  grep -q 'allowed=status-200' <<<"$probe" && ok || bad "egress: allowlisted host unreachable through proxy: $probe"
+  grep -q 'https=blocked' <<<"$probe" && ok || bad "egress: https to a non-allowlisted host was not blocked: $probe"
+  grep -q 'http=blocked\|http=status-403' <<<"$probe" && ok || bad "egress: http to a non-allowlisted host was not blocked: $probe"
+  grep -q 'direct=blocked' <<<"$probe" && ok || bad "egress: direct connection from the internal network succeeded: $probe"
+  [ -s "$ROOT/pods/t-ce2e/egress.log" ] && ok || bad "container e2e wrote no egress.log"
+  [ -z "$(docker network ls -q --filter name=pod-net-t-)" ] && ok || bad "a pod network was left behind"
 else
   echo "skip: container tests need a running Docker daemon and pi"
 fi
