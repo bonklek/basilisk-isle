@@ -8,7 +8,9 @@
 #   3. bin/pod fails closed (missing denylist, binary files, bad names,
 #      basename collisions, write tools) and logs overrides;
 #   4. end to end: a pod run against a local capture server (no network)
-#      sends no tools, no context files, no skills and no local paths.
+#      sends no tools, no context files, no skills and no local paths;
+#   5. container mode ships one provider's access token only, mounts no
+#      host path, and leaks nothing (skipped without Docker).
 # All data is synthetic. No external agent is launched.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -105,30 +107,49 @@ if command -v pi >/dev/null && command -v python3 >/dev/null; then
   if [ ! -s "$log" ]; then
     bad "e2e: no request reached the capture server ($(head -c 300 "$ROOT/pods/t-e2e/out.txt" 2>/dev/null))"
   else
-    python3 -I - "$log" "$HOME" "$ROOT" <<'EOF' && ok || bad "e2e: request leaked context (see above)"
-import json, sys
-log, home, root = sys.argv[1:4]
-reqs = [json.loads(l) for l in open(log)]
-blob = json.dumps(reqs)
-problems = []
-for r in reqs:
-    if r.get("tools"):
-        problems.append("tools sent: " + ", ".join(t["function"]["name"] for t in r["tools"]))
-for needle, why in [("CANARY-GLOBAL-AGENTS-MD", "global AGENTS.md"), ("CANARY-SKILL-DESCRIPTION", "skill list"),
-                    ("CANARY-SYSTEM-FILE", "file named by --system"), ("<project_context>", "project context"), ("<skills>", "skills block"),
-                    (home, "home directory path"), (root, "repo path"), ("basilisk", "repo name")]:
-    if needle in blob:
-        problems.append(f"{why} present")
-for needle in ("CANARY-QUESTION", "warehouse expansion"):
-    if needle not in blob:
-        problems.append(f"expected content missing: {needle}")
-for p in problems:
-    print("  e2e:", p)
-sys.exit(1 if problems else 0)
-EOF
+    python3 -I "$ROOT/tests/capture/assert_clean.py" "$log" "$HOME" "$ROOT" && ok || bad "e2e: request leaked context (see above)"
   fi
 else
   echo "skip: e2e capture test needs pi and python3"
+fi
+
+# 5. container isolation (POD_ISOLATION=container)
+if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi >/dev/null; then
+  # the profile filter ships one provider's access token and nothing else
+  src="$tmp/profile-src"; dst="$tmp/profile-dst"; mkdir -p "$src" "$dst"
+  far=$(( ($(date +%s) + 86400) * 1000 ))
+  printf '{"openai-codex":{"type":"oauth","access":"ACCESS-OK","refresh":"REFRESH-MUST-NOT-SHIP","expires":%s},"groq":{"type":"api","key":"OTHER-PROVIDER-KEY"}}' "$far" > "$src/auth.json"
+  printf '{"providers":{"mine":{"baseUrl":"http://127.0.0.1:9/v1","apiKey":"k","models":[]},"other":{"baseUrl":"http://x","models":[]}}}' > "$src/models.json"
+  printf 'CANARY\n' > "$src/AGENTS.md"
+  "$ROOT/isolation/filter-profile" "$src" openai-codex "$dst" && ok || bad "filter-profile failed on a valid token"
+  grep -q ACCESS-OK "$dst/auth.json" && ok || bad "filter-profile dropped the access token"
+  ! grep -rqE 'REFRESH-MUST-NOT-SHIP|OTHER-PROVIDER-KEY' "$dst" && ok || bad "filter-profile shipped a refresh token or another provider's key"
+  [ ! -e "$dst/AGENTS.md" ] && [ ! -e "$dst/models.json" ] && ok || bad "filter-profile copied extra files"
+  rm -rf "$dst"/*; "$ROOT/isolation/filter-profile" "$src" mine "$dst" && grep -q 'host.docker.internal' "$dst/models.json" && ! grep -q '"other"' "$dst/models.json" && ok || bad "filter-profile custom provider entry wrong"
+  printf '{"openai-codex":{"type":"oauth","access":"A","refresh":"R","expires":1000}}' > "$src/auth.json"
+  rm -rf "$dst"/*; "$ROOT/isolation/filter-profile" "$src" openai-codex "$dst" 2>/dev/null && bad "filter-profile accepted an expired token" || ok
+
+  dry=$(POD_ISOLATION=container POD_DRY=1 POD_MODEL=test/model "$POD" t-cdry -f "$tmp/clean.txt" "q" 2>&1)
+  for flag in "--read-only" "--cap-drop ALL" "--security-opt no-new-privileges" "--pids-limit" "--memory" "--user 10001:10001"; do
+    grep -q -- "$flag" <<<"$dry" && ok || bad "container dry command lacks $flag"
+  done
+  grep -qE -- ' (-v|--volume|--mount) ' <<<"$dry" && bad "container dry command mounts a host path" || ok
+  POD_ISOLATION=container POD_DRY=1 "$POD" t-cb --tools read,bash -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "container mode accepted bash before egress control exists" || ok
+
+  port=$((20000 + RANDOM % 20000)); log="$tmp/ccapture.jsonl"
+  sed "s/127.0.0.1:[0-9]*/127.0.0.1:$port/" "$agent/models.json" > "$agent/models.json.new" && mv "$agent/models.json.new" "$agent/models.json"
+  python3 "$ROOT/tests/capture/capture_server.py" "$port" "$log" & sp=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.3; done
+  POD_ISOLATION=container POD_AGENT_DIR="$agent" POD_TIMEOUT=120 POD_MODEL=capture/capture "$POD" t-ce2e -f "$tmp/clean.txt" "CANARY-QUESTION" >/dev/null 2>&1
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  if [ ! -s "$log" ]; then
+    bad "container e2e: no request reached the capture server ($(head -c 300 "$ROOT/pods/t-ce2e/out.txt" 2>/dev/null))"
+  else
+    python3 -I "$ROOT/tests/capture/assert_clean.py" "$log" "$HOME" "$ROOT" /pod && ok || bad "container e2e: request leaked context (see above)"
+  fi
+  [ -z "$(docker ps -aq --filter name=pod-t-)" ] && ok || bad "container e2e left a container behind"
+else
+  echo "skip: container tests need a running Docker daemon and pi"
 fi
 
 echo "selftest: $pass passed, $fail failed"

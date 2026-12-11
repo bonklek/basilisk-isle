@@ -1,0 +1,36 @@
+#!/usr/bin/env -S python3 -I
+"""filter-profile SRC_AGENT_DIR PROVIDER DST_DIR
+
+Write the smallest pi profile a containerized pod needs: auth.json with only
+PROVIDER's credential, minus any refresh token (the container gets a
+short-lived access token, never a long-lived one), and, for custom
+providers, models.json with only PROVIDER's entry, loopback base URLs
+rewritten to host.docker.internal. Nothing else from SRC is copied.
+"""
+import json, os, sys, time
+src, provider, dst = sys.argv[1:4]
+def load(name):
+    try:
+        with open(os.path.join(src, name)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+auth = load("auth.json").get(provider)
+models = load("models.json").get("providers", {}).get(provider)
+out_auth = {}
+if auth:
+    auth = {k: v for k, v in auth.items() if k != "refresh"}
+    exp = auth.get("expires")
+    if isinstance(exp, (int, float)) and exp / 1000 < time.time() + 120:
+        sys.exit(f"pod: the {provider} access token is expired or about to expire; run any pi command with it on the host to refresh, then retry")
+    out_auth[provider] = auth
+with open(os.path.join(dst, "auth.json"), "w") as f:
+    json.dump(out_auth, f)
+if models:
+    for host in ("127.0.0.1", "localhost", "[::1]"):
+        if "baseUrl" in models:
+            models["baseUrl"] = models["baseUrl"].replace("//" + host, "//host.docker.internal")
+    with open(os.path.join(dst, "models.json"), "w") as f:
+        json.dump({"providers": {provider: models}}, f)
+if not auth and not (models or {}).get("apiKey"):
+    sys.exit(f"pod: no credential for provider {provider} in {src}")

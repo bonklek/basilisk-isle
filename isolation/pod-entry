@@ -1,0 +1,10 @@
+#!/bin/sh
+# Container entrypoint: read the tar bin/pod streams on stdin into the /pod
+# tmpfs, move the filtered profile to the /home/pod tmpfs, then run pi with
+# the arguments bin/pod passed. stdin is at EOF once tar is done, so pi
+# never waits on it.
+set -eu
+tar -x -C /pod -f -
+mv /pod/.agent /home/pod/agent
+exec timeout -s KILL "${POD_TIMEOUT:-900}" pi -p --no-session -nc -ns -np -ne --no-mcp --no-themes -na \
+  --agent-dir /home/pod/agent "$@" </dev/null

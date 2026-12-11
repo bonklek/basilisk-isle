@@ -70,6 +70,35 @@ for a category you have checked by hand.
 
 `share/forbidden.txt` is gitignored — the real tokens are yours.
 
+## Container isolation
+
+`POD_ISOLATION=container` runs pi in a throwaway Docker container built from
+`isolation/Dockerfile` (pinned node base image, pinned pi, non-root user).
+The image is rebuilt when `isolation/Dockerfile` or `isolation/pod-entry`
+changes.
+
+- **Nothing from the host is mounted.** bin/pod streams a tar of the staged
+  files and a filtered profile on stdin; the container extracts it into
+  tmpfs. The agent's cwd is `/pod`; there is no host home, repo path or
+  `~/.pi/agent`.
+- **One short-lived credential.** `isolation/filter-profile` copies only
+  the selected provider's access token, never its refresh token or any
+  other provider's key. An expired token is refused: run pi on the host
+  once to refresh it.
+- **Locked down.** Read-only root, tmpfs work dirs, `--cap-drop ALL`,
+  `no-new-privileges`, memory, CPU and pid limits, `--rm`.
+
+What it does **not** protect yet:
+
+- **Network egress is open.** A provider allowlist proxy is the next step.
+  Until it lands, bash, edit and write stay refused in container mode too,
+  because an agent with a shell could send the access token or the staged
+  files anywhere.
+- The agent still sees everything you stage, and the provider sees
+  everything sent to it. The scanner is still the main wall.
+- All OrbStack/Docker Desktop containers share one Linux VM. A container
+  escape would reach that VM, not the macOS host directly.
+
 ## Environment
 
 | variable | effect |
@@ -79,6 +108,8 @@ for a category you have checked by hand.
 | `POD_FORBIDDEN` | alternate denylist path (default `share/forbidden.txt`) |
 | `POD_NO_DENYLIST=1` | run with the detectors only when there is no denylist |
 | `POD_TIMEOUT` | seconds before the agent is killed (default 900) |
+| `POD_ISOLATION` | `none` (default, pi on the host) or `container` |
+| `POD_MEMORY` | container memory limit (default `1g`) |
 | `POD_MODEL` | default external agent when `--model` is omitted |
 | `POD_AGENT_DIR` | runner profile directory (default `~/.pi/agent`) |
 

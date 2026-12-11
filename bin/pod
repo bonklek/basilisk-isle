@@ -13,7 +13,8 @@
 # Env: POD_DRY=1 prints the launch command without running (scan still
 # fires), POD_ALLOW=1 skips the scan (logged), POD_FORBIDDEN is the
 # denylist, POD_NO_DENYLIST=1 runs with patterns only, POD_MODEL is the
-# default agent, POD_AGENT_DIR is the pi profile, POD_TIMEOUT caps runtime.
+# default agent, POD_AGENT_DIR is the pi profile, POD_TIMEOUT caps runtime,
+# POD_ISOLATION=container runs pi in a throwaway Docker container.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${POD_AGENT_DIR:=$HOME/.pi/agent}"
@@ -78,15 +79,18 @@ fi
 # pi isolation: no AGENTS.md/CLAUDE.md, skills, prompt templates, themes,
 # extensions or MCP servers from this machine; no project-local files; no
 # session memory. Tools are OFF unless --tools names them: staged files are
-# inlined with @, and pi's read/grep/find/ls accept absolute paths, so any
-# tool can reach outside the pod.
+# inlined with @. On the host, pi's read/grep/find/ls accept absolute paths,
+# so any tool can reach outside the pod; in a container there is nothing else
+# to reach.
+: "${POD_ISOLATION:=none}"
+case "$POD_ISOLATION" in none|container) ;; *) die "POD_ISOLATION must be none or container";; esac
 ISOLATE=(-p --no-session -nc -ns -np -ne --no-mcp --no-themes -na --agent-dir "$POD_AGENT_DIR")
 if [ -n "$tools" ]; then
   # pi trims and splits the list itself: check the same names it will use
   tools="$(printf '%s' "$tools" | tr -d ' \t' | tr 'A-Z' 'a-z')"
   case ",$tools," in *,bash,*|*,edit,*|*,write,*|*,powershell,*) die "--tools may not include bash, edit, write or powershell";; esac
   TOOLARG=(-t "$tools")
-  echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2
+  [ "$POD_ISOLATION" = container ] || echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2
 else
   TOOLARG=(-nt)
 fi
@@ -95,14 +99,43 @@ for f in "${files[@]+"${files[@]}"}"; do atfiles+=("@$(basename "$f")"); done
 # pi reads --system-prompt from a file when the value is an existing path;
 # the trailing newline keeps it text. "--" stops pi reading the question as
 # an option.
-cmd=(pi "${ISOLATE[@]}" "${TOOLARG[@]}" --model "$model" --system-prompt "$system"$'\n' -- "${atfiles[@]+"${atfiles[@]}"}" "$question")
+piargs=("${TOOLARG[@]}" --model "$model" --system-prompt "$system"$'\n' -- "${atfiles[@]+"${atfiles[@]}"}" "$question")
+cmd=(pi "${ISOLATE[@]}" "${piargs[@]}")
 
-if [ "${POD_DRY:-0}" = 1 ]; then printf 'DRY:'; printf ' %q' "${cmd[@]}"; echo; exit 0; fi
+POD_IMAGE="basilisk-pod:$(cat "$ROOT/isolation/Dockerfile" "$ROOT/isolation/pod-entry" | shasum -a 256 | cut -c1-12)"
+CONTAINER_ARGS=(--rm -i --read-only --network bridge
+  --tmpfs /pod:rw,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
+  --tmpfs /home/pod:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m
+  --cap-drop ALL --security-opt no-new-privileges
+  --memory "${POD_MEMORY:-1g}" --pids-limit 256 --cpus 2 --user 10001:10001
+  -e POD_TIMEOUT="$POD_TIMEOUT")
+
+if [ "${POD_DRY:-0}" = 1 ]; then
+  if [ "$POD_ISOLATION" = container ]; then
+    printf 'DRY: docker run'; printf ' %q' "${CONTAINER_ARGS[@]}" "$POD_IMAGE" "${piargs[@]}"; echo
+  else
+    printf 'DRY:'; printf ' %q' "${cmd[@]}"; echo
+  fi
+  exit 0
+fi
 
 # run in a neutral temp dir so the agent never sees this repo's path or name
 work="$(mktemp -d "${TMPDIR:-/tmp}/pod.XXXXXX")"; trap 'rm -rf "$work"' EXIT
 cp -R "$out/staged/." "$work/"
 rc=0
-( cd "$work" && exec perl -e 'alarm shift; exec @ARGV' "$POD_TIMEOUT" "${cmd[@]}" ) </dev/null > "$out/out.txt" 2>&1 || rc=$?
-echo "POD $name done rc=$rc -> $out/out.txt ($(wc -c < "$out/out.txt" | tr -d ' ') bytes)"
+if [ "$POD_ISOLATION" = container ]; then
+  command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "POD_ISOLATION=container needs a running Docker daemon"
+  docker image inspect "$POD_IMAGE" >/dev/null 2>&1 || docker build -q -t "$POD_IMAGE" "$ROOT/isolation" >&2
+  # filtered profile: only the selected provider's credential (no refresh
+  # token) and, for custom providers, only that provider's models.json entry
+  mkdir "$work/.agent"
+  "$ROOT/isolation/filter-profile" "$POD_AGENT_DIR" "${model%%/*}" "$work/.agent" || exit 64
+  cname="pod-$name-$$"
+  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$work" -cf - . | docker run --name "$cname" "${CONTAINER_ARGS[@]}" "$POD_IMAGE" "${piargs[@]}" > "$out/out.txt" 2>&1 || rc=$?
+  docker rm -f "$cname" >/dev/null 2>&1 || true
+else
+  ( cd "$work" && exec perl -e 'alarm shift; exec @ARGV' "$POD_TIMEOUT" "${cmd[@]}" ) </dev/null > "$out/out.txt" 2>&1 || rc=$?
+fi
+echo "POD $name done rc=$rc isolation=$POD_ISOLATION -> $out/out.txt ($(wc -c < "$out/out.txt" | tr -d ' ') bytes)"
 exit "$rc"
