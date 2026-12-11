@@ -9,3 +9,4 @@ templates/
 docs/
 AGENTS.md
 agent.md
+lane.env
