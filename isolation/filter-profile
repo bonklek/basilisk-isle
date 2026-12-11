@@ -21,15 +21,21 @@ out_auth = {}
 if auth:
     auth = {k: v for k, v in auth.items() if k != "refresh"}
     exp = auth.get("expires")
-    if isinstance(exp, (int, float)) and exp / 1000 < time.time() + 120:
-        sys.exit(f"pod: the {provider} access token is expired or about to expire; run any pi command with it on the host to refresh, then retry")
+    # the container has no refresh token, so the access token must outlive
+    # the whole run
+    need = int(os.environ.get("POD_TIMEOUT", "900")) + 60
+    if isinstance(exp, (int, float)) and exp / 1000 < time.time() + need:
+        sys.exit(f"pod: the {provider} access token expires within {need}s, before the pod could finish; run any pi command with it on the host to refresh, then retry")
     out_auth[provider] = auth
 with open(os.path.join(dst, "auth.json"), "w") as f:
     json.dump(out_auth, f)
 if models:
-    for host in ("127.0.0.1", "localhost", "[::1]"):
-        if "baseUrl" in models:
-            models["baseUrl"] = models["baseUrl"].replace("//" + host, "//host.docker.internal")
+    if models.get("baseUrl"):
+        from urllib.parse import urlsplit
+        u = urlsplit(models["baseUrl"])
+        if u.hostname in ("127.0.0.1", "localhost", "::1"):
+            netloc = "host.docker.internal" + (f":{u.port}" if u.port else "")
+            models["baseUrl"] = u._replace(netloc=netloc).geturl()
     with open(os.path.join(dst, "models.json"), "w") as f:
         json.dump({"providers": {provider: models}}, f)
 if not auth and not (models or {}).get("apiKey"):

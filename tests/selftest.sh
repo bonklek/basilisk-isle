@@ -126,6 +126,11 @@ if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi 
   ! grep -rqE 'REFRESH-MUST-NOT-SHIP|OTHER-PROVIDER-KEY' "$dst" && ok || bad "filter-profile shipped a refresh token or another provider's key"
   [ ! -e "$dst/AGENTS.md" ] && [ ! -e "$dst/models.json" ] && ok || bad "filter-profile copied extra files"
   rm -rf "$dst"/*; "$ROOT/isolation/filter-profile" "$src" mine "$dst" && grep -q 'host.docker.internal' "$dst/models.json" && ! grep -q '"other"' "$dst/models.json" && ok || bad "filter-profile custom provider entry wrong"
+  printf '{"providers":{"mine":{"baseUrl":"http://localhost.example.com:9/v1","apiKey":"k","models":[]}}}' > "$src/models.json"
+  rm -rf "$dst"/*; "$ROOT/isolation/filter-profile" "$src" mine "$dst" && grep -q '//localhost.example.com:9' "$dst/models.json" && ok || bad "filter-profile rewrote a non-loopback host"
+  soon=$(( ($(date +%s) + 300) * 1000 ))
+  printf '{"openai-codex":{"type":"oauth","access":"A","refresh":"R","expires":%s}}' "$soon" > "$src/auth.json"
+  rm -rf "$dst"/*; POD_TIMEOUT=900 "$ROOT/isolation/filter-profile" "$src" openai-codex "$dst" 2>/dev/null && bad "filter-profile accepted a token that expires mid-run" || ok
   printf '{"openai-codex":{"type":"oauth","access":"A","refresh":"R","expires":1000}}' > "$src/auth.json"
   rm -rf "$dst"/*; "$ROOT/isolation/filter-profile" "$src" openai-codex "$dst" 2>/dev/null && bad "filter-profile accepted an expired token" || ok
 

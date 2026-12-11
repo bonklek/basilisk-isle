@@ -130,7 +130,7 @@ if [ "$POD_ISOLATION" = container ]; then
   # filtered profile: only the selected provider's credential (no refresh
   # token) and, for custom providers, only that provider's models.json entry
   mkdir "$work/.agent"
-  "$ROOT/isolation/filter-profile" "$POD_AGENT_DIR" "${model%%/*}" "$work/.agent" || exit 64
+  POD_TIMEOUT="$POD_TIMEOUT" "$ROOT/isolation/filter-profile" "$POD_AGENT_DIR" "${model%%/*}" "$work/.agent" || exit 64
   cname="pod-$name-$$"
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$work" -cf - . | docker run --name "$cname" "${CONTAINER_ARGS[@]}" "$POD_IMAGE" "${piargs[@]}" > "$out/out.txt" 2>&1 || rc=$?
   docker rm -f "$cname" >/dev/null 2>&1 || true
