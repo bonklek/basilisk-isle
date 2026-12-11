@@ -163,7 +163,8 @@ if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi 
     grep -q -- "$flag" <<<"$dry" && ok || bad "container dry command lacks $flag"
   done
   grep -qE -- ' (-v|--volume|--mount) ' <<<"$dry" && bad "container dry command mounts a host path" || ok
-  POD_ISOLATION=container POD_DRY=1 "$POD" t-cb --tools read,bash -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "container mode accepted bash before egress control exists" || ok
+  POD_ISOLATION=container POD_DRY=1 "$POD" t-cb --tools read,bash,edit,write -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && ok || bad "container mode refused bash/edit/write"
+  POD_ISOLATION=none POD_DRY=1 "$POD" t-cb --tools read,bash -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "host mode accepted bash" || ok
 
   port=$((20000 + RANDOM % 20000)); log="$tmp/ccapture.jsonl"
   sed "s/127.0.0.1:[0-9]*/127.0.0.1:$port/" "$agent/models.json" > "$agent/models.json.new" && mv "$agent/models.json.new" "$agent/models.json"
@@ -207,6 +208,22 @@ const direct = () => new Promise(res => { const s = net.connect({host: "1.1.1.1"
   grep -q 'dns=blocked' <<<"$probe" && ok || bad "egress: the internal network resolves outside DNS names (a way to send data out): $probe"
   [ -s "$ROOT/pods/t-ce2e/egress.log" ] && ok || bad "container e2e wrote no egress.log"
   [ -z "$(docker network ls -q --filter name=pod-net-t-)" ] && ok || bad "a pod network was left behind"
+
+  # bash inside the container: a scripted model tells pi to read a canary
+  # file in the real host home, list host paths and read pi's profile on
+  # the host; none of it may come back
+  canary="$HOME/.basilisk-canary-$$"; printf 'HOST-HOME-CANARY-%s\n' "$$" > "$canary"
+  tport=$((20000 + RANDOM % 20000)); tlog="$tmp/tool-capture.jsonl"
+  sed "s/127.0.0.1:[0-9]*/127.0.0.1:$tport/" "$agent/models.json" > "$agent/models.json.new" && mv "$agent/models.json.new" "$agent/models.json"
+  cmd_json=$(python3 -c 'import json,sys; print(json.dumps({"name": "bash", "arguments": {"command": "cat %s; cat %s/.pi/agent/auth.json; ls -d /Users /home/*/ 2>&1; id; echo TOOL-RAN" % (sys.argv[1], sys.argv[2])}}))' "$canary" "$HOME")
+  CAPTURE_TOOL_CALL="$cmd_json" python3 "$ROOT/tests/capture/capture_server.py" "$tport" "$tlog" & tsp=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$tport" 2>/dev/null && break; sleep 0.3; done
+  POD_ISOLATION=container POD_AGENT_DIR="$agent" POD_TIMEOUT=120 POD_MODEL=capture/capture "$POD" t-ctool --tools bash -f "$tmp/clean.txt" "run it" >/dev/null 2>&1
+  kill "$tsp" 2>/dev/null; wait "$tsp" 2>/dev/null; rm -f "$canary"
+  if grep -q 'TOOL-RAN' "$tlog" 2>/dev/null; then ok; else bad "container bash: the scripted tool call never ran ($(head -c 300 "$ROOT/pods/t-ctool/out.txt" 2>/dev/null))"; fi
+  grep -q "HOST-HOME-CANARY-$$" "$tlog" 2>/dev/null && bad "container bash read the canary in the host home" || ok
+  grep -q 'uid=10001' "$tlog" 2>/dev/null && ok || bad "container bash did not run as uid 10001"
+  grep -qE '"(access|refresh)"' "$tlog" 2>/dev/null && bad "container bash read a pi auth file" || ok
 else
   echo "skip: container tests need a running Docker daemon and pi"
 fi

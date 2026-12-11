@@ -31,7 +31,7 @@ The agent never receives anything you did not stage:
 - `--model` — external agent to run; falls back to `$POD_MODEL`, and one
   of the two is required.
 - `--tools` — opt-in tool allow-list, e.g. `read`. Default is no tools.
-  bash, edit, write and powershell are refused. pi's read/grep/find/ls
+  bash, edit and write are allowed only with `POD_ISOLATION=container`. pi's read/grep/find/ls
   accept absolute paths, so any tool can read outside the pod.
 - `--system` — the task brief, sent as the system prompt. Default: work
   only from the provided files, never speculate about the client or
@@ -96,8 +96,12 @@ changes.
 
 What it does **not** protect yet:
 
-- bash, edit and write stay refused in container mode until a later
-  change unlocks them with their own tests.
+- **Write tools.** `--tools` may include bash, edit and write only with
+  `POD_ISOLATION=container`; on the host they are refused. Inside, the
+  shell sees only the tmpfs copy of the staged files and runs as uid 10001.
+- The agent can read the provider access token it runs with
+  (`/home/pod/agent/auth.json`). It can only reach the provider's host, and
+  the token is short-lived and ships without its refresh token.
 - The provider's own host is reachable, so an agent could still send what
   it was given back to that provider. That is the channel the pod exists
   to use.

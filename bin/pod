@@ -88,7 +88,12 @@ ISOLATE=(-p --no-session -nc -ns -np -ne --no-mcp --no-themes -na --agent-dir "$
 if [ -n "$tools" ]; then
   # pi trims and splits the list itself: check the same names it will use
   tools="$(printf '%s' "$tools" | tr -d ' \t' | tr 'A-Z' 'a-z')"
-  case ",$tools," in *,bash,*|*,edit,*|*,write,*|*,powershell,*) die "--tools may not include bash, edit, write or powershell";; esac
+  # write-side tools only inside the container: there the shell reaches a
+  # tmpfs holding the staged files, and the network reaches only the provider
+  if [ "$POD_ISOLATION" != container ]; then
+    case ",$tools," in *,bash,*|*,edit,*|*,write,*|*,powershell,*) die "--tools may include bash, edit, write or powershell only with POD_ISOLATION=container";; esac
+  fi
+  case ",$tools," in *,powershell,*) die "powershell is not available in the container";; esac
   TOOLARG=(-t "$tools")
   [ "$POD_ISOLATION" = container ] || echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2
 else
