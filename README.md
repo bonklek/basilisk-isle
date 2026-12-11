@@ -10,13 +10,15 @@ Headless, scriptable, one-shot.
 
 The agent never receives anything you did not stage:
 
-- one sealed directory per task, containing only the files you stage into
-  it, recreated fresh on every run;
-- the agent's working directory pinned to that directory, tools
-  allow-listed or write-denied, no session memory between runs;
-- a leak scanner that greps every staged file against the denylist before
-  the agent is launched;
-- staged copies are renamed to neutral basenames; filenames count too.
+- one fresh temp directory per task (outside this repo, so its path and
+  name never reach the agent), holding only the files you stage;
+- pi runs with no tools by default, no AGENTS.md/CLAUDE.md context files,
+  no skills, prompt templates, extensions or MCP servers, and no session
+  memory; staged files are inlined into the prompt;
+- `bin/pod-scan` checks every staged file, every staged filename, the
+  question and the system prompt before the agent is launched: the
+  denylist plus built-in detectors for personal, financial, health and
+  secret data. Anything it cannot read as text is blocked.
 
 ## Usage
 
@@ -28,23 +30,41 @@ The agent never receives anything you did not stage:
   output and gitignored.
 - `--model` — external agent to run; falls back to `$POD_MODEL`, and one
   of the two is required.
-- `--tools` — comma-separated tool allow-list, e.g. `read`. Without it
-  the runner only denies bash/edit/write, so the agent can browse but
-  cannot touch your disk.
+- `--tools` — opt-in tool allow-list, e.g. `read`. Default is no tools.
+  bash, edit, write and powershell are refused. pi's read/grep/find/ls
+  accept absolute paths, so any tool can read outside the pod.
 - `--system` — the task brief, sent as the system prompt. Default: work
   only from the provided files, never speculate about the client or
   other projects.
-- `-f` — stage a file into the pod (repeatable); copies are renamed to
-  their basenames.
+- `--allow` — comma-separated scanner categories to skip for this pod,
+  e.g. `pii.email` (`bin/pod-scan --list-categories` lists them).
+- `-f` — stage a regular file into the pod (repeatable). Copies keep their
+  basenames; two files with the same basename are refused.
 - The final argument is the question.
 
 ## The leak check
 
-Before anything leaves your machine, the runner greps the staged copies
-against a denylist of fixed-string tokens (`share/forbidden.txt`: client
-names, deal names, project codenames; one pattern per line, matched
-case-insensitively). Any hit aborts the pod with exit 2 and prints the
-offending lines. Sanitize or rename before staging; filenames count too.
+Before anything leaves your machine, `bin/pod-scan` checks the staged
+copies, their filenames, the question and the system prompt. Any hit aborts
+the pod with exit 2 and prints `where: category: masked excerpt`.
+
+- **Denylist** (`share/forbidden.txt`): client names, deal names, project
+  codenames; one token per line, `#` lines are comments. Matched
+  case-insensitively after Unicode normalization, with zero-width
+  characters stripped and whitespace collapsed, across line breaks. Tokens
+  of 5+ characters also match with punctuation removed. A missing or empty
+  denylist blocks the pod unless `POD_NO_DENYLIST=1`.
+- **Detectors**: `pii.*` (SSN/TIN, email, phone, date of birth, street
+  address, ID documents), `fin.*` (card numbers with Luhn and brand checks,
+  IBAN with mod-97, ABA routing with checksum, account numbers, financial
+  context), `health.*` (record numbers, ICD-10 codes, clinical terms),
+  `secret.*` (API keys, private keys, JWTs, password assignments).
+- **Unscannable files** (binary, PDF, Office, images, archives) are blocked.
+  Convert them to text first.
+
+The detectors cannot find names of people or companies on their own: put
+those in the denylist. They are tuned to block when unsure; use `--allow`
+for a category you have checked by hand.
 
     cp share/forbidden.txt.example share/forbidden.txt
 
@@ -55,21 +75,27 @@ offending lines. Sanitize or rename before staging; filenames count too.
 | variable | effect |
 |----------|--------|
 | `POD_DRY=1` | print the launch command instead of running it (the leak check still fires) |
-| `POD_ALLOW=1` | skip the leak check (logged) |
+| `POD_ALLOW=1` | skip the leak check (logged to `pods/NAME/allow.log`) |
 | `POD_FORBIDDEN` | alternate denylist path (default `share/forbidden.txt`) |
+| `POD_NO_DENYLIST=1` | run with the detectors only when there is no denylist |
+| `POD_TIMEOUT` | seconds before the agent is killed (default 900) |
 | `POD_MODEL` | default external agent when `--model` is omitted |
 | `POD_AGENT_DIR` | runner profile directory (default `~/.pi/agent`) |
 
 ## Layout
 
 - `bin/pod` — the launcher.
+- `bin/pod-scan` — the leak scanner.
 - `bin/wireprobe` — format-conformance probe: run one strict annotation
   brief over two input lists and diff the off-format line count, to check
   that a cheap external agent follows a strict output format before it
   sees staged real work.
 - `share/forbidden.txt.example` — template for the denylist.
-- `tests/selftest.sh` — the leak check must block a dirty fixture and
-  pass a clean one (dry runs, no agent launches).
+- `tests/selftest.sh` — every synthetic leak in `tests/fixtures/leaks.tsv`
+  must be blocked, clean fixtures must pass, `bin/pod` must fail closed,
+  and an end-to-end run against `tests/capture/capture_server.py` (a local
+  endpoint, no network) must send no tools, context files, skills or local
+  paths. No external agent is launched.
 
 ## Notes
 
@@ -79,4 +105,4 @@ offending lines. Sanitize or rename before staging; filenames count too.
 - Briefs work best when they repeat: keep one consistent brief style per
   external account, so one client's tasks never read as another client's.
 - The runner shells out to a local `pi` agent CLI in headless mode
-  (`pi -p --no-session ...`); pin the output shape in your brief.
+  (`pi -p --no-session -nc -ns -ne -nt ...`); pin the output shape in your brief.

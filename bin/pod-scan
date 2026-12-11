@@ -1,0 +1,288 @@
+#!/usr/bin/env -S python3 -I
+"""pod-scan — leak scanner for everything a pod sends to an external agent.
+
+Scans staged file contents, staged filenames, the question and the system
+prompt. Two kinds of checks:
+
+  denylist   fixed-string tokens from the denylist file (client names, deal
+             names, codenames), matched case-insensitively after Unicode
+             normalization, with zero-width characters removed and
+             whitespace collapsed. Tokens of 5+ characters also match with
+             punctuation and spaces removed ("Acme-Corp" == "acme corp").
+  patterns   built-in detectors for personal, financial, health and secret
+             data (see CATEGORIES below). Checksums (Luhn, IBAN mod-97, ABA)
+             cut false positives where a format has one.
+
+Files that cannot be scanned as text (binary, PDF, Office, images, archives)
+are blocked: what cannot be checked does not leave.
+
+    pod-scan [--denylist FILE] [--allow CAT,CAT] [--text LABEL TEXT]... PATH...
+
+Exit 0 when clean, 2 when anything is found, 64 on usage errors. Findings go
+to stderr as LABEL:LINE: CATEGORY: masked excerpt. Matched values are masked
+so the report itself is safe to paste into a ticket.
+"""
+import argparse
+import os
+import re
+import sys
+import unicodedata
+
+# --- normalization ---------------------------------------------------------
+
+ZERO_WIDTH = dict.fromkeys(map(ord, "­​‌‍‎‏⁠⁡⁢⁣⁤﻿"), None)
+
+
+def normalize(text):
+    text = unicodedata.normalize("NFKC", text).translate(ZERO_WIDTH)
+    return re.sub(r"\s+", " ", text).casefold()
+
+
+def squash(text):
+    return re.sub(r"[\W_]+", "", text)
+
+
+# --- checksums -------------------------------------------------------------
+
+def luhn_ok(digits):
+    total, alt = 0, False
+    for ch in reversed(digits):
+        d = int(ch)
+        if alt:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+        alt = not alt
+    return total % 10 == 0
+
+
+def iban_ok(raw):
+    s = re.sub(r"\s", "", raw).upper()
+    if not 15 <= len(s) <= 34:
+        return False
+    moved = s[4:] + s[:4]
+    num = "".join(str(int(c, 36)) for c in moved)
+    return int(num) % 97 == 1
+
+
+def aba_ok(digits):
+    w = [3, 7, 1] * 3
+    return len(digits) == 9 and sum(int(d) * k for d, k in zip(digits, w)) % 10 == 0
+
+
+def digits_of(s):
+    return re.sub(r"\D", "", s)
+
+
+# --- detectors -------------------------------------------------------------
+# Each detector: (category, compiled regex, optional validator on the match).
+# Categories group into the classes the README documents.
+
+SAFE_EMAIL_DOMAINS = re.compile(r"@(?:[\w-]+\.)*(?:example\.(?:com|org|net)|test|invalid|localhost)$", re.I)
+
+CONTEXT = 40  # characters around a match that keyword-gated detectors look at
+
+
+def near(text, start, end, words):
+    window = text[max(0, start - CONTEXT): end + CONTEXT].lower()
+    return re.search(words, window) is not None
+
+
+CARD_BRANDS = [  # (prefix regex, allowed lengths)
+    (r"4", {13, 16, 19}), (r"5[1-5]|2[2-7]", {16}), (r"3[47]", {15}),
+    (r"6(?:011|5|4[4-9])", {16, 19}), (r"35", {16, 19}), (r"3(?:0[0-5]|[689])", {14}),
+]
+
+
+def card_check(m, text):
+    d = digits_of(m.group())
+    if not (13 <= len(d) <= 19 and luhn_ok(d) and len(set(d)) > 1):
+        return False
+    # an unseparated run must also carry a real brand prefix and length, so
+    # plain integers (ids, timestamps) do not trip it
+    if d == m.group():
+        return any(re.match(p, d) and len(d) in lens for p, lens in CARD_BRANDS)
+    return True
+
+
+def iban_check(m, text):
+    return iban_ok(m.group())
+
+
+def aba_check(m, text):
+    return aba_ok(m.group()) and near(text, m.start(), m.end(), r"routing|aba|rtn|transit|wire|ach")
+
+
+FILE_SUFFIX = re.compile(r"\.(?:ya?ml|json|tsx?|jsx?|mjs|cjs|md|py|sh|txt|toml|lock|css|html?|svg|png|jpe?g|gif|zip|gz|tar|ini|cfg|conf|env|log)$", re.I)
+
+
+def email_check(m, text):
+    v = m.group()
+    return not SAFE_EMAIL_DOMAINS.search(v) and not FILE_SUFFIX.search(v)
+
+
+def ssn_check(m, text):
+    d = digits_of(m.group())
+    if len(set(d)) == 1:
+        return False
+    if "-" in m.group() or " " in m.group():
+        return True
+    # bare 9 digits only with an identifier keyword nearby
+    return near(text, m.start(), m.end(), r"ssn|social security|tin\b|tax id|taxpayer")
+
+
+def dob_check(m, text):
+    return near(text, m.start(), m.end(), r"\bdob\b|date of birth|birth ?date|born|d\.o\.b")
+
+
+PLACEHOLDER = re.compile(r"(?:x{4,}|\*{4,}|changeme|redacted|placeholder|your[_-]|example|dummy|<|\.\.\.)", re.I)
+
+
+def secret_value_check(m, text):
+    v = m.group()
+    if "=" in v and ":" not in v and not re.match(r"\s*[A-Za-z_][\w.-]*\s*=", text):
+        return False  # unquoted = only counts as an env-file line
+    return not PLACEHOLDER.search(v.split("=", 1)[-1].split(":", 1)[-1])
+
+
+def keyword_digits(words):
+    def check(m, text):
+        return near(text, m.start(), m.end(), words)
+    return check
+
+
+DETECTORS = [
+    # personal identifiers
+    ("pii.ssn", re.compile(r"(?<![\d-])\d{3}[- ]\d{2}[- ]\d{4}(?![\d-])|(?<!\d)\d{9}(?!\d)"), ssn_check),
+    ("pii.email", re.compile(r"[\w.%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b"), email_check),
+    ("pii.phone", re.compile(r"(?<![\w+.-])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\w.-])|(?<![\w+.-])\+\d{1,3}[ .-]?\d(?:[ .-]?\d){6,13}(?![\w.-])"), None),
+    ("pii.dob", re.compile(r"\b(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2},? \d{4})\b", re.I), dob_check),
+    ("pii.address", re.compile(r"\b\d{1,6} (?:[A-Z][\w'.-]* ){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Circle|Highway|Hwy)\b\.?"), None),
+    ("pii.id-document", re.compile(r"\b[A-Z0-9]{6,12}\b"), keyword_digits(r"passport|driver'?s? licen[cs]e|\bdl ?(?:no|#|number)|national id|license (?:no|number|#)")),
+    # financial
+    ("fin.card", re.compile(r"(?<![\w.-])\d(?:[ -]?\d){12,18}(?![\w.-])"), card_check),
+    ("fin.iban", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"), iban_check),
+    ("fin.routing", re.compile(r"(?<!\d)\d{9}(?!\d)"), aba_check),
+    ("fin.account", re.compile(r"(?<!\d)\d{6,17}(?!\d)"), keyword_digits(r"account (?:no|number|#)|acct|a/c\b|sort code|bsb")),
+    ("fin.context", re.compile(r"\b(?:account balance|credit score|net worth|annual salary|salary of|tax return|w-2\b|form 1099|wire transfer to|routing number|bank statement|loan application)", re.I), None),
+    # health
+    ("health.record", re.compile(r"\b(?:mrn|medical record(?: number| no)?|patient id|member id|health plan id|npi)\b[\s:#]*[A-Z0-9-]{4,}", re.I), None),
+    ("health.icd", re.compile(r"\b[A-TV-Z]\d{2}(?:\.\d{1,4})?\b"), keyword_digits(r"icd|diagnos|\bdx\b|condition|code")),
+    ("health.context", re.compile(r"\b(?:diagnosed with|prescri(?:bed|ption)|the patient|patient's|patients|patient (?:id|record|name|history|care|chart)|medical history|treatment plan|chemotherapy|oncolog\w*|hiv|aids\b|psychiatric|mental health|depression|anxiety disorder|bipolar|schizophren\w*|diabetes|insulin|pregnan(?:t|cy)|blood pressure|lab results|biopsy|therapy session|rehab(?:ilitation)?|substance (?:use|abuse)|overdose|surgery|hospitali[sz]ed|admitted to|discharge summary)\b", re.I), None),
+    # secrets
+    ("secret.key", re.compile(r"\bAKIA[0-9A-Z]{16}\b|\b(?:sk|rk|pk)-(?:live|proj|ant|test)?[-_]?[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b"), None),
+    ("secret.private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), None),
+    ("secret.jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), None),
+    # a literal value: quoted, or an unquoted env-file style KEY=value at line start
+    ("secret.assignment", re.compile(r"(?<![A-Za-z])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)(?![A-Za-z])\w*['\"]?\s*[:=]\s*(?:['\"`](?![<$%{])[^'\"`\s]{6,}['\"`]|(?<==)(?![<$%{])[^\s'\"]{8,}$)", re.I), secret_value_check),
+]
+
+CATEGORIES = sorted({c for c, _, _ in DETECTORS} | {"denylist", "unscannable"})
+
+UNSCANNABLE_EXT = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+    ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tif", ".tiff", ".bmp",
+    ".sqlite", ".db", ".pkl", ".parquet", ".npy",
+}
+
+
+def mask(s):
+    s = s.strip()
+    if len(s) <= 4:
+        return "*" * len(s)
+    return s[:2] + "*" * (len(s) - 4) + s[-2:]
+
+
+def allowed(category, allow):
+    return any(category == a or category.startswith(a + ".") for a in allow)
+
+
+def load_denylist(path):
+    tokens = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                tokens.append(normalize(line))
+    return tokens
+
+
+def scan_text(label, text, denylist, allow, findings):
+    lines = text.splitlines() or [""]
+    # denylist: per line, plus a whole-text pass so a token split across a
+    # line break is still caught
+    if not allowed("denylist", allow) and denylist:
+        whole = normalize(text)
+        whole_sq = squash(whole)
+        seen = set()
+        for i, line in enumerate(lines, 1):
+            n = normalize(line)
+            nsq = squash(n)
+            for tok in denylist:
+                if tok in n or (len(squash(tok)) >= 5 and squash(tok) in nsq):
+                    findings.append((label, i, "denylist", mask(tok)))
+                    seen.add(tok)
+        for tok in denylist:
+            if tok not in seen and (tok in whole or (len(squash(tok)) >= 5 and squash(tok) in whole_sq)):
+                findings.append((label, 0, "denylist", mask(tok) + " (spans lines)"))
+    for i, line in enumerate(lines, 1):
+        line_n = unicodedata.normalize("NFKC", line).translate(ZERO_WIDTH)
+        for category, rx, check in DETECTORS:
+            if allowed(category, allow):
+                continue
+            for m in rx.finditer(line_n):
+                if check is None or check(m, line_n):
+                    findings.append((label, i, category, mask(m.group())))
+
+
+def scan_file(path, denylist, allow, findings):
+    label = os.path.basename(path)
+    # the filename is sent too
+    scan_text(label + " (filename)", label, denylist, allow, findings)
+    ext = os.path.splitext(path)[1].lower()
+    with open(path, "rb") as f:
+        data = f.read()
+    if not allowed("unscannable", allow):
+        if ext in UNSCANNABLE_EXT or b"\x00" in data[:8192]:
+            findings.append((label, 0, "unscannable", "binary or container format; convert to text first"))
+            return
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        if allowed("unscannable", allow):
+            return
+        findings.append((label, 0, "unscannable", "not valid UTF-8 text"))
+        return
+    scan_text(label, text, denylist, allow, findings)
+
+
+def main():
+    p = argparse.ArgumentParser(add_help=True)
+    p.add_argument("--denylist")
+    p.add_argument("--allow", default="", help="comma-separated categories or category prefixes to skip")
+    p.add_argument("--text", nargs=2, action="append", default=[], metavar=("LABEL", "TEXT"))
+    p.add_argument("--list-categories", action="store_true")
+    p.add_argument("paths", nargs="*")
+    a = p.parse_args()
+    if a.list_categories:
+        print("\n".join(CATEGORIES))
+        return 0
+    allow = [x.strip() for x in a.allow.split(",") if x.strip()]
+    unknown = [x for x in allow if not any(c == x or c.startswith(x + ".") for c in CATEGORIES)]
+    if unknown:
+        print(f"pod-scan: unknown category: {', '.join(unknown)}", file=sys.stderr)
+        return 64
+    denylist = load_denylist(a.denylist) if a.denylist else []
+    findings = []
+    for label, text in a.text:
+        scan_text(label, text, denylist, allow, findings)
+    for path in a.paths:
+        scan_file(path, denylist, allow, findings)
+    for label, line, category, excerpt in findings:
+        where = f"{label}:{line}" if line else label
+        print(f"{where}: {category}: {excerpt}", file=sys.stderr)
+    return 2 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

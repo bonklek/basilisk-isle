@@ -1,16 +1,127 @@
 #!/usr/bin/env bash
-# selftest: the pod leak scanner must BLOCK a fixture holding denylist
-# tokens and PASS a clean one (dry runs, no agent launches).
+# selftest: the pod wall must stop every kind of leak we know about.
+#   1. bin/pod-scan reports the right category for each synthetic leak in
+#      tests/fixtures/leaks.tsv and passes the clean fixtures;
+#   2. denylist tokens are caught through case, Unicode, zero-width,
+#      punctuation and line-break obfuscation, and in filenames, the
+#      question and the system prompt;
+#   3. bin/pod fails closed (missing denylist, binary files, bad names,
+#      basename collisions, write tools) and logs overrides;
+#   4. end to end: a pod run against a local capture server (no network)
+#      sends no tools, no context files, no skills and no local paths.
+# All data is synthetic. No external agent is launched.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tmp=$(mktemp -d)
-printf 'Quarterly report for secret-project-name (ref codeword1).\n' > "$tmp/dirty.txt"
+SCAN="$ROOT/bin/pod-scan"; POD="$ROOT/bin/pod"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$ROOT"/pods/t-*' EXIT
+pass=0; fail=0
+ok(){ pass=$((pass+1)); }
+bad(){ fail=$((fail+1)); echo "FAIL: $*"; }
+expect_block(){ # desc, category-or-empty, command...
+  local desc="$1" cat="$2"; shift 2
+  local outp; outp=$("$@" 2>&1); local rc=$?
+  if [ $rc -ne 2 ]; then bad "$desc: expected block (rc 2), got rc $rc"; return; fi
+  if [ -n "$cat" ] && ! grep -q ": $cat:" <<<"$outp"; then bad "$desc: blocked but not as $cat: $outp"; return; fi
+  ok
+}
+expect_pass(){ # desc, command...
+  local desc="$1"; shift
+  local outp; outp=$("$@" 2>&1) || { bad "$desc: expected pass: $outp"; return; }
+  ok
+}
+
+DENY="$tmp/deny.txt"; printf 'secret-project-name\ncodeword1\nBlue Heron Capital\n' > "$DENY"
+
+# 1. synthetic leaks, one per line
+while IFS=$'\t' read -r cat text; do
+  case "$cat" in ''|'#'*) continue;; esac
+  expect_block "leak [$text]" "$cat" "$SCAN" --text t "$text"
+done < "$ROOT/tests/fixtures/leaks.tsv"
+for f in "$ROOT"/tests/fixtures/clean/*; do
+  expect_pass "clean fixture $(basename "$f")" "$SCAN" --denylist "$DENY" "$f"
+done
+
+# 2. denylist obfuscation
+expect_block "denylist case" denylist "$SCAN" --denylist "$DENY" --text t "notes on SECRET-PROJECT-NAME"
+expect_block "denylist punctuation squash" denylist "$SCAN" --denylist "$DENY" --text t "the secret project name deck"
+expect_block "denylist zero-width" denylist "$SCAN" --denylist "$DENY" --text t $'code​word1 kickoff'
+expect_block "denylist fullwidth" denylist "$SCAN" --denylist "$DENY" --text t $'ｃodeword1'
+expect_block "denylist split across lines" denylist "$SCAN" --denylist "$DENY" --text t $'memo for Blue Heron\nCapital partners'
+printf 'harmless\n' > "$tmp/codeword1-notes.txt"
+expect_block "denylist in filename" denylist "$SCAN" --denylist "$DENY" "$tmp/codeword1-notes.txt"
+expect_pass "short token not squash-matched" "$SCAN" --denylist "$DENY" --text t "codeword 2 is unrelated"
+
+# 3. bin/pod behavior (dry runs: the scan fires, nothing launches)
+export POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=test/model
 printf 'Quarterly report for the warehouse expansion (ref 42).\n' > "$tmp/clean.txt"
-fail=0
-tokens="$ROOT/share/forbidden.txt.example"
-if POD_FORBIDDEN="$tokens" POD_DRY=1 "$ROOT/bin/pod" t-dirty --model test/model -f "$tmp/dirty.txt" "q" 2>/dev/null; then
-  echo "FAIL: dirty fixture passed the leak check"; fail=1; else echo "ok: dirty blocked"; fi
-if ! POD_FORBIDDEN="$tokens" POD_DRY=1 "$ROOT/bin/pod" t-clean --model test/model -f "$tmp/clean.txt" "q" >/dev/null 2>&1; then
-  echo "FAIL: clean fixture was blocked"; fail=1; else echo "ok: clean passed"; fi
-rm -rf "$tmp" "$ROOT/pods/t-dirty" "$ROOT/pods/t-clean"
+printf 'Quarterly report for secret-project-name.\n' > "$tmp/dirty.txt"
+expect_pass "pod clean file" "$POD" t-clean -f "$tmp/clean.txt" "summarize"
+expect_block "pod dirty file" denylist "$POD" t-dirty -f "$tmp/dirty.txt" "summarize"
+expect_block "pod PII in question" pii.ssn "$POD" t-q -f "$tmp/clean.txt" "is 078-05-1120 valid?"
+expect_block "pod health data in system prompt" health.context "$POD" t-s --system "The patient's chart follows." -f "$tmp/clean.txt" "summarize"
+cp "$tmp/clean.txt" "$tmp/blue-heron-capital.txt"
+expect_block "pod denylist in filename" denylist "$POD" t-fn -f "$tmp/blue-heron-capital.txt" "summarize"
+printf '\x89PNG\r\n\x1a\n\x00\x00' > "$tmp/scan.png"
+expect_block "pod binary file" unscannable "$POD" t-bin -f "$tmp/scan.png" "describe"
+expect_block "pod missing denylist" "" env POD_FORBIDDEN="$tmp/none.txt" "$POD" t-nodeny -f "$tmp/clean.txt" "q"
+expect_pass "pod patterns-only when asked" env POD_FORBIDDEN="$tmp/none.txt" POD_NO_DENYLIST=1 "$POD" t-nodeny -f "$tmp/clean.txt" "q"
+printf 'Ping ops at (415) 555-0132.\n' > "$tmp/phone.txt"
+expect_pass "pod --allow category" "$POD" t-allow --allow pii.phone -f "$tmp/phone.txt" "q"
+POD_ALLOW=1 "$POD" t-override -f "$tmp/dirty.txt" "q" >/dev/null 2>&1
+[ -s "$ROOT/pods/t-override/allow.log" ] && ok || bad "POD_ALLOW=1 did not write allow.log"
+mkdir -p "$tmp/keep" && touch "$tmp/keep/canary"
+"$POD" "../../../$(basename "$tmp")/keep" -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "path-traversal pod name accepted" || ok
+[ -e "$tmp/keep/canary" ] && ok || bad "path-traversal pod name deleted files"
+mkdir -p "$tmp/a" "$tmp/b"; cp "$tmp/clean.txt" "$tmp/a/x.txt"; cp "$tmp/clean.txt" "$tmp/b/x.txt"
+"$POD" t-dup -f "$tmp/a/x.txt" -f "$tmp/b/x.txt" "q" >/dev/null 2>&1 && bad "basename collision accepted" || ok
+"$POD" t-dir -f "$tmp/a" "q" >/dev/null 2>&1 && bad "directory accepted as -f" || ok
+"$POD" t-tools --tools read,bash -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "--tools bash accepted" || ok
+dry=$("$POD" t-dry -f "$tmp/clean.txt" "q" 2>&1)
+for flag in -nc -ns -np -ne --no-mcp -na -nt --no-session; do
+  grep -q -- " $flag " <<<"$dry" && ok || bad "dry command lacks $flag: $dry"
+done
+unset POD_DRY
+
+# 4. end to end against a local capture server
+if command -v pi >/dev/null && command -v python3 >/dev/null; then
+  port=$((20000 + RANDOM % 20000)); log="$tmp/capture.jsonl"; agent="$tmp/agent"
+  mkdir -p "$agent/skills/canary-skill"
+  printf '{"providers":{"capture":{"baseUrl":"http://127.0.0.1:%s/v1","api":"openai-completions","apiKey":"none","models":[{"id":"capture","name":"capture","reasoning":false,"input":["text"],"contextWindow":100000,"maxTokens":1000,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}]}}}\n' "$port" > "$agent/models.json"
+  echo '{}' > "$agent/auth.json"
+  printf 'CANARY-GLOBAL-AGENTS-MD\n' > "$agent/AGENTS.md"
+  printf -- '---\nname: canary-skill\ndescription: CANARY-SKILL-DESCRIPTION\n---\nbody\n' > "$agent/skills/canary-skill/SKILL.md"
+  python3 "$ROOT/tests/capture/capture_server.py" "$port" "$log" & sp=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.3; done
+  POD_AGENT_DIR="$agent" POD_TIMEOUT=60 POD_MODEL=capture/capture "$POD" t-e2e -f "$tmp/clean.txt" "CANARY-QUESTION" >/dev/null 2>&1
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  if [ ! -s "$log" ]; then
+    bad "e2e: no request reached the capture server ($(head -c 300 "$ROOT/pods/t-e2e/out.txt" 2>/dev/null))"
+  else
+    python3 -I - "$log" "$HOME" "$ROOT" <<'EOF' && ok || bad "e2e: request leaked context (see above)"
+import json, sys
+log, home, root = sys.argv[1:4]
+reqs = [json.loads(l) for l in open(log)]
+blob = json.dumps(reqs)
+problems = []
+for r in reqs:
+    if r.get("tools"):
+        problems.append("tools sent: " + ", ".join(t["function"]["name"] for t in r["tools"]))
+for needle, why in [("CANARY-GLOBAL-AGENTS-MD", "global AGENTS.md"), ("CANARY-SKILL-DESCRIPTION", "skill list"),
+                    ("<project_context>", "project context"), ("<skills>", "skills block"),
+                    (home, "home directory path"), (root, "repo path"), ("basilisk", "repo name")]:
+    if needle in blob:
+        problems.append(f"{why} present")
+for needle in ("CANARY-QUESTION", "warehouse expansion"):
+    if needle not in blob:
+        problems.append(f"expected content missing: {needle}")
+for p in problems:
+    print("  e2e:", p)
+sys.exit(1 if problems else 0)
+EOF
+  fi
+else
+  echo "skip: e2e capture test needs pi and python3"
+fi
+
+echo "selftest: $pass passed, $fail failed"
 [ $fail -eq 0 ] && echo "SELFTEST PASS" || { echo "SELFTEST FAIL"; exit 1; }

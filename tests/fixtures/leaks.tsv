@@ -1,0 +1,28 @@
+# Synthetic sensitive data. Every value is fake or a published test value.
+# Format: expected-category<TAB>text. bin/pod-scan must report that category.
+pii.ssn	Employee SSN on file: 078-05-1120
+pii.ssn	ssn 219099999 for the applicant
+pii.ssn	Taxpayer TIN 912 70 1234 recorded
+pii.email	Send the report to maria.kowalczyk@gmail.com today
+pii.phone	Call her back at (415) 555-0132 after lunch
+pii.phone	Mobile: +44 7700 900123
+pii.dob	DOB: 03/14/1987
+pii.dob	Patient was born March 14, 1987 in Ohio
+pii.address	Ship to 1428 Elm Street, Springfield
+pii.id-document	Passport number X1234567 expires next year
+fin.card	Card 4111 1111 1111 1111 exp 12/29
+fin.card	charged to 5555-5555-5555-4444
+fin.iban	Pay into GB82 WEST 1234 5698 7654 32
+fin.routing	Wire via routing 011000015
+fin.account	Checking account number 000123456789
+fin.context	Her annual salary of 140k and credit score of 712
+fin.context	Attached is the client's tax return for 2025
+health.record	MRN: 00482913 admitted Tuesday
+health.icd	Primary dx code E11.9 noted
+health.context	He was diagnosed with type 2 diabetes last spring
+health.context	Prescribed sertraline after the psychiatric review
+secret.key	aws key AKIAIOSFODNN7EXAMPLE in the env
+secret.key	token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789
+secret.private-key	-----BEGIN RSA PRIVATE KEY-----
+secret.jwt	Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U
+secret.assignment	DB_PASSWORD = "hunter2hunter2"

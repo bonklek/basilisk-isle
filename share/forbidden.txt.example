@@ -1,6 +1,6 @@
-# one fixed-string pattern per line (comment lines count as patterns too, keep
-# the file free of blank lines); bin/pod's leak scanner blocks any staged file
-# containing one of these tokens, case-insensitively. Replace the placeholders
+# one fixed-string token per line; lines starting with # and blank lines are
+# ignored. bin/pod-scan blocks any pod whose files, filenames, question or
+# system prompt contain one of these tokens, case-insensitively. Replace the placeholders
 # with your own proprietary terms: client names, deal names, project
 # codenames - anything that would identify the work to an outside agent.
 # This file is a template - copy it to share/forbidden.txt (gitignored)
