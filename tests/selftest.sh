@@ -76,7 +76,14 @@ mkdir -p "$tmp/a" "$tmp/b"; cp "$tmp/clean.txt" "$tmp/a/x.txt"; cp "$tmp/clean.t
 "$POD" t-dup -f "$tmp/a/x.txt" -f "$tmp/b/x.txt" "q" >/dev/null 2>&1 && bad "basename collision accepted" || ok
 "$POD" t-dir -f "$tmp/a" "q" >/dev/null 2>&1 && bad "directory accepted as -f" || ok
 "$POD" t-tools --tools read,bash -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "--tools bash accepted" || ok
+for t in "read, bash" "read,Bash" " edit" "read,	write"; do
+  "$POD" t-tools --tools "$t" -f "$tmp/clean.txt" "q" >/dev/null 2>&1 && bad "--tools '$t' accepted on the host" || ok
+done
+"$POD" t-at -f "$tmp/clean.txt" "@$tmp/dirty.txt" >/dev/null 2>&1 && bad "question starting with @ accepted" || ok
+"$POD" t-allowlog --allow pii.phone -f "$tmp/phone.txt" "q" >/dev/null 2>&1
+grep -q -- "--allow pii.phone" "$ROOT/pods/t-allowlog/allow.log" 2>/dev/null && ok || bad "--allow not written to allow.log"
 dry=$("$POD" t-dry -f "$tmp/clean.txt" "q" 2>&1)
+grep -q -- " -- @clean.txt q" <<<"$dry" && ok || bad "dry command lacks -- before the question: $dry"
 for flag in -nc -ns -np -ne --no-mcp -na -nt --no-session; do
   grep -q -- " $flag " <<<"$dry" && ok || bad "dry command lacks $flag: $dry"
 done
@@ -92,7 +99,8 @@ if command -v pi >/dev/null && command -v python3 >/dev/null; then
   printf -- '---\nname: canary-skill\ndescription: CANARY-SKILL-DESCRIPTION\n---\nbody\n' > "$agent/skills/canary-skill/SKILL.md"
   python3 "$ROOT/tests/capture/capture_server.py" "$port" "$log" & sp=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.3; done
-  POD_AGENT_DIR="$agent" POD_TIMEOUT=60 POD_MODEL=capture/capture "$POD" t-e2e -f "$tmp/clean.txt" "CANARY-QUESTION" >/dev/null 2>&1
+  printf 'CANARY-SYSTEM-FILE\n' > "$tmp/system-canary.txt"
+  POD_AGENT_DIR="$agent" POD_TIMEOUT=60 POD_MODEL=capture/capture "$POD" t-e2e --system "$tmp/system-canary.txt" -f "$tmp/clean.txt" "CANARY-QUESTION" >/dev/null 2>&1
   kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
   if [ ! -s "$log" ]; then
     bad "e2e: no request reached the capture server ($(head -c 300 "$ROOT/pods/t-e2e/out.txt" 2>/dev/null))"
@@ -107,7 +115,7 @@ for r in reqs:
     if r.get("tools"):
         problems.append("tools sent: " + ", ".join(t["function"]["name"] for t in r["tools"]))
 for needle, why in [("CANARY-GLOBAL-AGENTS-MD", "global AGENTS.md"), ("CANARY-SKILL-DESCRIPTION", "skill list"),
-                    ("<project_context>", "project context"), ("<skills>", "skills block"),
+                    ("CANARY-SYSTEM-FILE", "file named by --system"), ("<project_context>", "project context"), ("<skills>", "skills block"),
                     (home, "home directory path"), (root, "repo path"), ("basilisk", "repo name")]:
     if needle in blob:
         problems.append(f"{why} present")

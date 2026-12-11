@@ -112,7 +112,7 @@ def aba_check(m, text):
     return aba_ok(m.group()) and near(text, m.start(), m.end(), r"routing|aba|rtn|transit|wire|ach")
 
 
-FILE_SUFFIX = re.compile(r"\.(?:ya?ml|json|tsx?|jsx?|mjs|cjs|md|py|sh|txt|toml|lock|css|html?|svg|png|jpe?g|gif|zip|gz|tar|ini|cfg|conf|env|log)$", re.I)
+FILE_SUFFIX = re.compile(r"\.(?:ya?ml|json|tsx?|jsx?|mjs|cjs|txt|toml|lock|css|html?|svg|png|jpe?g|gif|gz|tar|ini|cfg|conf|env|log)$", re.I)
 
 
 def email_check(m, text):

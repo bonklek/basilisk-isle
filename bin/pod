@@ -37,6 +37,9 @@ while [ $# -gt 1 ]; do
 done
 [ $# -eq 1 ] || die "expected exactly one question after the options"
 question="$1"
+# pi reads an argument that starts with @ as a file to attach: the scanner
+# would see only the path, not the file
+case "$question" in @*) die "the question may not start with @ (pi reads it as a file); stage files with -f";; esac
 [ -n "$model" ] || die "no agent: pass --model or set POD_MODEL"
 [ -n "$system" ] || system="Work only from the provided files and the question. Never speculate about the client or other projects."
 
@@ -54,6 +57,7 @@ out="$ROOT/pods/$name"; rm -rf "$out"; mkdir -p "$out/staged"
 for f in "${files[@]+"${files[@]}"}"; do cp "$f" "$out/staged/$(basename "$f")"; done
 
 # the wall that matters: nothing leaves unless the scanner passes it
+[ -z "$allow" ] || echo "$(date -u +%FT%TZ) --allow $allow: scan categories skipped for pod $name" >> "$out/allow.log"
 if [ "${POD_ALLOW:-0}" = 1 ]; then
   msg="$(date -u +%FT%TZ) POD_ALLOW=1: scan skipped for pod $name"
   echo "$msg" >> "$out/allow.log"; echo "pod: WARNING: $msg" >&2
@@ -78,6 +82,8 @@ fi
 # tool can reach outside the pod.
 ISOLATE=(-p --no-session -nc -ns -np -ne --no-mcp --no-themes -na --agent-dir "$POD_AGENT_DIR")
 if [ -n "$tools" ]; then
+  # pi trims and splits the list itself: check the same names it will use
+  tools="$(printf '%s' "$tools" | tr -d ' \t' | tr 'A-Z' 'a-z')"
   case ",$tools," in *,bash,*|*,edit,*|*,write,*|*,powershell,*) die "--tools may not include bash, edit, write or powershell";; esac
   TOOLARG=(-t "$tools")
   echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2
@@ -86,7 +92,10 @@ else
 fi
 atfiles=()
 for f in "${files[@]+"${files[@]}"}"; do atfiles+=("@$(basename "$f")"); done
-cmd=(pi "${ISOLATE[@]}" "${TOOLARG[@]}" --model "$model" --system-prompt "$system" "${atfiles[@]+"${atfiles[@]}"}" "$question")
+# pi reads --system-prompt from a file when the value is an existing path;
+# the trailing newline keeps it text. "--" stops pi reading the question as
+# an option.
+cmd=(pi "${ISOLATE[@]}" "${TOOLARG[@]}" --model "$model" --system-prompt "$system"$'\n' -- "${atfiles[@]+"${atfiles[@]}"}" "$question")
 
 if [ "${POD_DRY:-0}" = 1 ]; then printf 'DRY:'; printf ' %q' "${cmd[@]}"; echo; exit 0; fi
 
