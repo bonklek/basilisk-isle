@@ -84,7 +84,9 @@ fi
 # to reach.
 : "${POD_ISOLATION:=none}"
 case "$POD_ISOLATION" in none|container) ;; *) die "POD_ISOLATION must be none or container";; esac
-ISOLATE=(-p --no-session -nc -ns -np -ne --no-mcp --no-themes -na --agent-dir "$POD_AGENT_DIR")
+# NOTE: no -ne here on purpose — the codex lane's server-side search rides
+# pi's built-in extensions; disabling extensions silently drops search.
+ISOLATE=(-p --no-session -nc -ns -np --no-mcp --no-themes -na --agent-dir "$POD_AGENT_DIR")
 if [ -n "$tools" ]; then
   # pi trims and splits the list itself: check the same names it will use
   tools="$(printf '%s' "$tools" | tr -d ' \t' | tr 'A-Z' 'a-z')"
@@ -95,9 +97,13 @@ if [ -n "$tools" ]; then
   fi
   case ",$tools," in *,powershell,*) die "powershell is not available in the container";; esac
   TOOLARG=(-t "$tools")
-  [ "$POD_ISOLATION" = container ] || echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2
+  # the blessed read-side allowlists carry no extra warning; anything else
+  # that reaches the filesystem does
+  case ",$tools," in *,read?*|*,grep,*|*,find,*|*,ls,*|*,web_fetch,*) ;; *) [ "$POD_ISOLATION" = container ] || echo "pod: WARNING: tools '$tools' can read any path this user can read, not just the pod" >&2;; esac
 else
-  TOOLARG=(-nt)
+  # default quarantine: denylist keeps server-side search alive while
+  # walling off the write side; POD_NO_TOOLS=1 strips every tool (no-search)
+  if [ "${POD_NO_TOOLS:-0}" = 1 ]; then TOOLARG=(-nt); else TOOLARG=(-xt functions.bash,functions.edit,functions.write); fi
 fi
 atfiles=()
 for f in "${files[@]+"${files[@]}"}"; do atfiles+=("@$(basename "$f")"); done

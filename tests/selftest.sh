@@ -87,9 +87,14 @@ done
 grep -q -- "--allow pii.phone" "$ROOT/pods/t-allowlog/allow.log" 2>/dev/null && ok || bad "--allow not written to allow.log"
 dry=$("$POD" t-dry -f "$tmp/clean.txt" "q" 2>&1)
 grep -q -- " -- @clean.txt q" <<<"$dry" && ok || bad "dry command lacks -- before the question: $dry"
-for flag in -nc -ns -np -ne --no-mcp -na -nt --no-session; do
+for flag in -nc -ns -np --no-mcp -na --no-session; do
   grep -q -- " $flag " <<<"$dry" && ok || bad "dry command lacks $flag: $dry"
 done
+grep -q -- "-xt functions" <<<"$dry" && ok || bad "dry command lacks the write-side denylist default: $dry"
+! grep -q -- " -ne " <<<"$dry" && ok || bad "dry command disables extensions (kills server-side search): $dry"
+dry_nt=$("$POD" t-drynt -f "$tmp/clean.txt" "q" 2>&1)
+grep -q -- "-xt functions" <<<"$dry_nt" && ok || bad "repeat dry unstable: $dry_nt"
+POD_NO_TOOLS=1 "$POD" t-drynt2 -f "$tmp/clean.txt" "q" 2>&1 | grep -q -- " -nt " && ok || bad "POD_NO_TOOLS=1 dry lacks -nt"
 unset POD_DRY
 
 # 4. end to end against a local capture server

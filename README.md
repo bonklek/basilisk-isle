@@ -12,8 +12,9 @@ The agent never receives anything you did not stage:
 
 - one fresh temp directory per task (outside this repo, so its path and
   name never reach the agent), holding only the files you stage;
-- pi runs with no tools by default, no AGENTS.md/CLAUDE.md context files,
-  no skills, prompt templates, extensions or MCP servers, and no session
+- pi runs by default with its write-side tools denied (server-side web
+  search stays alive), no AGENTS.md/CLAUDE.md context files,
+  no skills, prompt templates or MCP servers, and no session
   memory; staged files are inlined into the prompt;
 - `bin/pod-scan` checks every staged file, every staged filename, the
   question and the system prompt before the agent is launched: the
@@ -30,8 +31,11 @@ The agent never receives anything you did not stage:
   output and gitignored.
 - `--model` — external agent to run; falls back to `$POD_MODEL`, and one
   of the two is required.
-- `--tools` — opt-in tool allow-list, e.g. `read`. Default is no tools.
-  bash, edit and write are allowed only with `POD_ISOLATION=container`. pi's read/grep/find/ls
+- `--tools` — opt-in tool allow-list, e.g. `read`. The default denies pi's
+  write-side tools (`functions.bash`, `functions.edit`, `functions.write`)
+  and keeps server-side search; `POD_NO_TOOLS=1` strips every tool
+  (search included). bash, edit and write are allowed
+  only with `POD_ISOLATION=container`. pi's read/grep/find/ls
   accept absolute paths, so any tool can read outside the pod.
 - `--system` — the task brief, sent as the system prompt. Default: work
   only from the provided files, never speculate about the client or
@@ -137,8 +141,8 @@ What it does **not** protect yet:
 - `tests/selftest.sh` — every synthetic leak in `tests/fixtures/leaks.tsv`
   must be blocked, clean fixtures must pass, `bin/pod` must fail closed,
   and an end-to-end run against `tests/capture/capture_server.py` (a local
-  endpoint, no network) must send no tools, context files, skills or local
-  paths. No external agent is launched.
+  endpoint, no network) must send no context files, skills, local paths
+  or tools beyond pi's built-ins. No external agent is launched.
 
 ## Notes
 
@@ -148,4 +152,4 @@ What it does **not** protect yet:
 - Briefs work best when they repeat: keep one consistent brief style per
   external account, so one client's tasks never read as another client's.
 - The runner shells out to a local `pi` agent CLI in headless mode
-  (`pi -p --no-session -nc -ns -ne -nt ...`); pin the output shape in your brief.
+  (`pi -p --no-session -nc -ns -np --no-mcp -na ...`); pin the output shape in your brief.
