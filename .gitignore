@@ -1,0 +1,11 @@
+pods/
+*.log
+
+# local-only: the real denylist and private working notes
+share/forbidden.txt
+share/covers.md
+share/term-map.tsv
+templates/
+docs/
+AGENTS.md
+agent.md

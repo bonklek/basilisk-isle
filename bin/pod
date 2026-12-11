@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# pod — sealed-pod runner for external agents (headless, one-shot).
+# Hand one scoped subtask to a cheap external agent without shipping your
+# whole tree: the task runs in its own directory holding ONLY the files you
+# stage into it, and a leak scanner for proprietary tokens (client names,
+# deal names, project codenames; grep -F against share/forbidden.txt)
+# checks every staged file before anything leaves your machine.
+#
+#   pod NAME --model provider/agent-id --tools read \
+#       --system "task brief..." -f file1 -f file2 "the question"
+#
+# Env overrides: POD_DRY=1 prints the command without running, POD_ALLOW=1
+# skips the leak check, POD_FORBIDDEN points the scanner at a different
+# denylist file, POD_MODEL is the default agent when --model is omitted.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+: "${POD_AGENT_DIR:=$HOME/.pi/agent}"
+: "${POD_FORBIDDEN:=$ROOT/share/forbidden.txt}"
+name=""; model="${POD_MODEL:-}"; tools=""; system=""; files=()
+name="${1:?usage: pod NAME --model ... -f ... 'question'}"; shift
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2;;
+    --tools) tools="$2"; shift 2;;
+    --system) system="$2"; shift 2;;
+    -f) files+=("$2"); shift 2;;
+    *) break;;
+  esac
+done
+question="${1:?missing question}"
+[ -n "$model" ] || { echo "no agent: pass --model or set POD_MODEL" >&2; exit 64; }
+dir="$ROOT/pods/$name"; rm -rf "$dir"; mkdir -p "$dir"
+for f in "${files[@]:-}"; do [ -n "$f" ] && cp "$f" "$dir/$(basename "$f")"; done
+# the wall that matters: leak scanner for proprietary tokens — staged
+# content (and staged filenames) must pass the denylist
+if [ -s "$POD_FORBIDDEN" ]; then
+  hits=$(grep -riFf "$POD_FORBIDDEN" "$dir" 2>/dev/null || true)
+  if [ -n "$hits" ] && [ "${POD_ALLOW:-0}" != 1 ]; then
+    echo "POD BLOCKED: denylist tokens found in staged files:" >&2; echo "$hits" >&2; exit 2
+  fi
+fi
+[ -n "$system" ] || system="Work only from the provided files and the question. Never speculate about the client or other projects."
+# external agents ride their own login: the default wall denies the
+# write-side tools (browse-only); --tools replaces that with an explicit allow-list
+if [ -n "$tools" ]; then TOOLARG=(-t "$tools"); else TOOLARG=(-xt functions.bash,functions.edit,functions.write); fi
+run(){ pi -p --no-session "${TOOLARG[@]}" --model "$1" \
+         --system-prompt "$system" $(for f in "${files[@]:-}"; do [ -n "$f" ] && printf '@%s ' "$(basename "$f")"; done) \
+         "$question" > "$dir/out.txt" 2>&1; }
+if [ "${POD_DRY:-0}" = 1 ]; then echo "DRY: pi -p --no-session ${TOOLARG[*]} --model $model @${files[0]:-…} ..."; exit 0; fi
+( cd "$dir" && run "$model" )
+echo "POD $name done -> $dir/out.txt ($(wc -c < "$dir/out.txt") bytes)"

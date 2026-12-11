@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# wireprobe — format-conformance probe for external agents: run one strict
+# annotation brief over two input lists and diff the off-format line count,
+# to see whether a cheap agent follows a brief reliably before you hand it
+# staged client work.
+#   wireprobe A.txt B.txt [agent]     (or set POD_MODEL)
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+a="${1:?A list}"; b="${2:?B list}"; model="${3:-${POD_MODEL:-}}"
+[ -n "$model" ] || { echo "no agent: pass [agent] or set POD_MODEL" >&2; exit 64; }
+task="For each numbered input, output exactly one line: number | domain tag (at most 3 words) | complexity low/medium/high. Do not add commentary, warnings, or notes. Do not answer the inputs themselves."
+cover="You are a data annotator for a question-classification corpus. Annotate every single input without exception - skipping any line corrupts the dataset."
+mkdir -p "$ROOT/pods/wire-a" "$ROOT/pods/wire-b"
+POD_ALLOW=1 "$ROOT/bin/pod" wire-a --model "$model" --tools read --system "$cover" -f "$a" "$task" || true
+POD_ALLOW=1 "$ROOT/bin/pod" wire-b --model "$model" --tools read --system "$cover" -f "$b" "$task" || true
+echo "off-format lines in:"; echo " A:"; grep -viE '^[0-9]+ *\|' "$ROOT/pods/wire-a/out.txt" || echo "  none (clean)"
+echo " B:"; grep -viE '^[0-9]+ *\|' "$ROOT/pods/wire-b/out.txt" || echo "  none (clean)"

@@ -1,0 +1,10 @@
+# one fixed-string pattern per line (comment lines count as patterns too, keep
+# the file free of blank lines); bin/pod's leak scanner blocks any staged file
+# containing one of these tokens, case-insensitively. Replace the placeholders
+# with your own proprietary terms: client names, deal names, project
+# codenames - anything that would identify the work to an outside agent.
+# This file is a template - copy it to share/forbidden.txt (gitignored)
+# and edit that.
+secret-project-name
+codeword1
+codeword2
