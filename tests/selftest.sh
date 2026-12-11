@@ -114,6 +114,29 @@ else
   echo "skip: e2e capture test needs pi and python3"
 fi
 
+# the egress proxy forwards a request body sent in the same write as the
+# headers (runs on the host, no Docker needed)
+if command -v python3 >/dev/null; then
+  bport=$((20000 + RANDOM % 20000)); xport=$((bport + 1))
+  python3 "$ROOT/tests/capture/capture_server.py" "$bport" "$tmp/body.jsonl" & bsp=$!
+  POD_EGRESS_ALLOW="127.0.0.1:$bport" POD_PROXY_PORT="$xport" python3 -I "$ROOT/isolation/egress-proxy.py" >/dev/null & bxp=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$xport" 2>/dev/null && nc -z 127.0.0.1 "$bport" 2>/dev/null && break; sleep 0.3; done
+  reply=$(python3 -I - "$xport" "$bport" <<'PY'
+import socket, sys
+xport, bport = sys.argv[1:3]
+body = b'{"model":"capture","messages":[{"role":"user","content":"BODY-CANARY"}]}'
+s = socket.create_connection(("127.0.0.1", int(xport)), timeout=5)
+s.sendall(f"POST http://127.0.0.1:{bport}/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{bport}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+try:
+    print(s.recv(4096).decode("latin-1").split("\r\n")[0])
+except OSError as e:
+    print("error", e)
+PY
+)
+  kill "$bsp" "$bxp" 2>/dev/null; wait "$bsp" "$bxp" 2>/dev/null
+  grep -q ' 200' <<<"$reply" && grep -q BODY-CANARY "$tmp/body.jsonl" 2>/dev/null && ok || bad "egress proxy dropped a request body: $reply"
+fi
+
 # 5. container isolation (POD_ISOLATION=container)
 if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi >/dev/null; then
   # the profile filter ships one provider's access token and nothing else
@@ -170,16 +193,18 @@ if command -v docker >/dev/null && docker info >/dev/null 2>&1 && command -v pi 
     --entrypoint node "$pimg" -e '
 const net = require("net");
 const t = (u) => fetch(u, {signal: AbortSignal.timeout(8000)}).then(r => "status-" + r.status, e => "blocked");
+const dns = () => require("dns").promises.resolve4("example.com").then(() => "resolved", () => "blocked");
 const direct = () => new Promise(res => { const s = net.connect({host: "1.1.1.1", port: 443, timeout: 4000});
   s.on("connect", () => { s.destroy(); res("open"); }); s.on("error", () => res("blocked")); s.on("timeout", () => { s.destroy(); res("blocked"); }); });
 (async () => console.log(["allowed=" + await t("http://host.docker.internal:'"$eport"'/v1/models"),
   "https=" + await t("https://example.com/"), "http=" + await t("http://example.com/"),
-  "direct=" + await direct()].join(" ")))();' 2>&1)
+  "direct=" + await direct(), "dns=" + await dns()].join(" ")))();' 2>&1)
   docker rm -f "$eprx" >/dev/null 2>&1; docker network rm "$enet" >/dev/null 2>&1; kill "$esp" 2>/dev/null; wait "$esp" 2>/dev/null
   grep -q 'allowed=status-200' <<<"$probe" && ok || bad "egress: allowlisted host unreachable through proxy: $probe"
   grep -q 'https=blocked' <<<"$probe" && ok || bad "egress: https to a non-allowlisted host was not blocked: $probe"
   grep -q 'http=blocked\|http=status-403' <<<"$probe" && ok || bad "egress: http to a non-allowlisted host was not blocked: $probe"
   grep -q 'direct=blocked' <<<"$probe" && ok || bad "egress: direct connection from the internal network succeeded: $probe"
+  grep -q 'dns=blocked' <<<"$probe" && ok || bad "egress: the internal network resolves outside DNS names (a way to send data out): $probe"
   [ -s "$ROOT/pods/t-ce2e/egress.log" ] && ok || bad "container e2e wrote no egress.log"
   [ -z "$(docker network ls -q --filter name=pod-net-t-)" ] && ok || bad "a pod network was left behind"
 else

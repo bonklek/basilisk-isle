@@ -39,6 +39,11 @@ def pipe(a, b):
 
 
 class Handler(socketserver.StreamRequestHandler):
+    # unbuffered reads: bytes after the headers (a request body, an early TLS
+    # hello) stay in the socket for pipe() instead of being stranded in a
+    # read buffer
+    rbufsize = 0
+
     def deny(self, target):
         log(f"DENY {target}")
         self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
