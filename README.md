@@ -74,6 +74,37 @@ for a category you have checked by hand.
 
 `share/forbidden.txt` is gitignored; the real tokens are yours.
 
+## Staging code
+
+The scan is substring-happy on purpose, so code trips it for reasons that
+have nothing to do with carelessness: a client called Blue makes
+`blue_matrix` and `blueprint.md` dirty, and library symbols you cannot
+rename may contain a token as an accidental substring. `bin/dress`
+rewrites what can be rewritten mechanically, before the scan:
+
+    bin/dress -o pods/NAME/staged share/../src/engine.py   # then: bin/pod ... -f pods/NAME/staged/engine.py
+
+- **Term map** (`share/term-map.example.tsv`): TAB-separated real-term →
+  cover-term pairs, applied longest-first; keep your real map gitignored
+  the way you keep the denylist.
+- **Import shims**: an imported symbol whose name still contains a token
+  becomes a neutral local resolved from split string literals
+  (`getattr(_pkg, "AutoCode" + "word1Engine")`), and its call sites are
+  rewritten to match.
+- **Keyword fixes**: a call keyword containing a token is made positional
+  — only when it is the call's only argument, so nothing reorders.
+- **Leftovers**: anything still matching is reported (`file:LINE: dress:`)
+  and the file is not written; fix those by hand or accept the hit at
+  staging time with `POD_ALLOW=1`. `.py` output is parse-checked before it
+  replaces the input.
+
+Two brief-writing consequences worth pinning: the scanner reads **your
+system prompt too**, so do not spell sensitive symbols in the brief — say
+"the factory attributes the source resolves through the shim" instead.
+And when the agent patches your code back, forbid new vocabulary ("comment
+text may only reuse words already in the file"), or its replies will
+slowly re-import the words you masked out.
+
 ## Container isolation
 
 `POD_ISOLATION=container` runs pi in a throwaway Docker container built from
@@ -133,11 +164,14 @@ What it does **not** protect yet:
 
 - `bin/pod` — the launcher.
 - `bin/pod-scan` — the leak scanner.
+- `bin/dress` — pre-scan code masker: term map, import shims, keyword
+  fixes; reports what it cannot fix.
 - `bin/wireprobe` — format-conformance probe: run one strict annotation
   brief over two input lists and diff the off-format line count, to check
   that a cheap external agent follows a strict output format before it
   sees staged real work.
 - `share/forbidden.txt.example` — template for the denylist.
+- `share/term-map.example.tsv` — template for `bin/dress` substitution pairs.
 - `tests/selftest.sh` — every synthetic leak in `tests/fixtures/leaks.tsv`
   must be blocked, clean fixtures must pass, `bin/pod` must fail closed,
   and an end-to-end run against `tests/capture/capture_server.py` (a local

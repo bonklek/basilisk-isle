@@ -97,6 +97,24 @@ grep -q -- "-xt functions" <<<"$dry_nt" && ok || bad "repeat dry unstable: $dry_
 POD_NO_TOOLS=1 "$POD" t-drynt2 -f "$tmp/clean.txt" "q" 2>&1 | grep -q -- " -nt " && ok || bad "POD_NO_TOOLS=1 dry lacks -nt"
 unset POD_DRY
 
+# 3b. bin/dress: dressing code before the scan (synthetic client tokens)
+DRESS="$ROOT/bin/dress"
+mkdir -p "$tmp/dress-out"
+export POD_FORBIDDEN="$DENY"
+dout=$("$DRESS" -o "$tmp/dress-out" --verbose "$ROOT/tests/fixtures/code/dress_src.py" 2>&1) \
+  && ok || bad "dress failed on a dressable fixture: $dout"
+grep -q 'getattr(_pkg' "$tmp/dress-out/dress_src.py" && ok \
+  || bad "dress wrote no import shim: $(cat "$tmp/dress-out/dress_src.py")"
+grep -q 'widget-7' "$tmp/dress-out/dress_src.py" && ok \
+  || bad "dress did not apply the term map"
+grep -q '_w0(8)' "$tmp/dress-out/dress_src.py" && ok \
+  || bad "dress did not make the colliding keyword positional"
+expect_pass "dressed fixture passes the scan" "$SCAN" --denylist "$DENY" "$tmp/dress-out/dress_src.py"
+expect_pass "dressed fixture still parses" python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$tmp/dress-out/dress_src.py"
+printf 'ping Blue Heron Capital first.\n' > "$tmp/rawtoken.txt"
+expect_block "dress reports leftover hits" "" "$DRESS" -o "$tmp/dress-out" "$tmp/rawtoken.txt"
+unset POD_FORBIDDEN
+
 # 4. end to end against a local capture server
 if command -v pi >/dev/null && command -v python3 >/dev/null; then
   port=$((20000 + RANDOM % 20000)); log="$tmp/capture.jsonl"; agent="$tmp/agent"
