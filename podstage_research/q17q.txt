@@ -1,0 +1,1 @@
+Frontier: smallest ungated bidirectional encoders (<2GB, writer paths + loss semantics) and Mamba-2/Jamba-class hybrids (<10GB, mixer+expert writer paths)
