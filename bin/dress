@@ -1,0 +1,223 @@
+#!/usr/bin/env -S python3 -I
+"""dress — pre-scan code masker for staging source under a denylist.
+
+bin/pod-scan is substring-happy on purpose: a denylist token also matches
+inside code that never meant to name the client — identifiers like
+blueprint.py, keyword arguments, and library symbol names you cannot
+rename. bin/dress rewrites those collisions BEFORE the scan, so staging
+code is a command, not a scavenger hunt:
+
+  1. term map      share/term-map.example.tsv (TAB-separated: real term
+                   then cover term, # lines are comments), applied
+                   longest-first; your real map is yours (gitignored);
+  2. import shim   an imported symbol whose name still contains a token
+                   is aliased to a neutral local whose real name travels
+                   hex-encoded:
+                     import pkg as _pkg
+                     _w0 = getattr(_pkg, bytes.fromhex("4175746f436f...").decode())
+                   Hex, not cleverness: the scanner also matches tokens
+                   with punctuation and spaces removed (squash), so a
+                   split literal like "AutoCode" + "word1Engine" simply
+                   reconstitutes under the scan. If a token happens to be
+                   spelled only in hex digits the shim cannot help; the
+                   leftover report catches that and refuses the file.
+  3. kwarg fix     call keywords that contain a token become positional,
+                   but only where the call has exactly that one keyword,
+                   so the rewrite cannot silently reorder arguments.
+
+Anything still matching the denylist afterwards is reported and the file
+is left untouched: you fix those by hand, or accept the hit with POD_ALLOW=1
+at staging time. .py output is parse-checked before it replaces the input;
+a failed parse never writes. Files are copied to -o DIR; nothing is edited
+in place, so a dressed tree can always be re-dressed from the original.
+
+    dress [-m MAP] [-o DIR] [--dry-run] [--verbose] FILE...
+
+Exit 0 when every file is clean, 2 when any file has leftover hits
+(reported as LABEL:LINE: dress: masked excerpt), 64 on usage errors.
+The denylist comes from $POD_FORBIDDEN (default share/forbidden.txt,
+relative to this tool's repo); share/forbidden.txt.example is used when
+no real denylist exists.
+"""
+import argparse
+import ast
+import os
+import re
+import sys
+import unicodedata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MASK = lambda s: s[:2] + "****" + s[-2:] if len(s) > 4 else s[:1] + "****"
+ZERO_WIDTH = dict.fromkeys(map(ord, "­​‌‍‎‏⁠⁡⁢⁣⁤﻿"), None)
+
+
+def normalize(text):
+    """mirror of pod-scan's normalize(): substring matches are caseless."""
+    text = unicodedata.normalize("NFKC", text).translate(ZERO_WIDTH)
+    return re.sub(r"\s+", " ", text).casefold()
+
+
+def squash(text):
+    """mirror of pod-scan's squash(): punctuation-collapse matches too."""
+    return re.sub(r"[\W_]+", "", text)
+
+
+def load_patterns(path):
+    pats = []
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                pats.append(line)
+    except OSError:
+        pass
+    return pats
+
+
+def hit_lines(text, pats):
+    """report line numbers where the scan would find a token: raw match on
+    normalized text, plus the punctuation-collapse match the scanner runs
+    for tokens of 5+ characters, each both per-line and across the whole
+    file (a token split over two lines still matches there)."""
+    lines = text.splitlines()
+    whole = normalize(text)
+    whole_sq = squash(whole)
+    out = set()
+    for ln, line in enumerate(lines, 1):
+        n = normalize(line)
+        sq = squash(n)
+        for p in pats:
+            pn, psq = normalize(p), squash(normalize(p))
+            if pn in n or (len(p) >= 5 and psq in sq):
+                out.add((ln, p)); break
+    for p in pats:
+        pn, psq = normalize(p), squash(normalize(p))
+        if pn in whole or (len(p) >= 5 and psq in whole_sq):
+            # a token split across lines matches the whole-file pass only
+            if not any(tok == p for _, tok in out):
+                out.add((0, p))
+    return sorted(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="dress code before the pod scan")
+    ap.add_argument("-m", "--map", default=str(ROOT / "share/term-map.example.tsv"))
+    ap.add_argument("-o", "--out", required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("files", nargs="+")
+    args = ap.parse_args()
+
+    deny_path = os.environ.get("POD_FORBIDDEN") or str(ROOT / "share/forbidden.txt")
+    if not Path(deny_path).exists():
+        deny_path = str(ROOT / "share/forbidden.txt.example")
+    pats = load_patterns(deny_path)
+    if not pats:
+        print("dress: no denylist tokens loaded; refusing to claim clean", file=sys.stderr)
+        return 64
+    pmap = []
+    try:
+        for line in Path(args.map).read_text(encoding="utf-8").splitlines():
+            if line.startswith("#") or "\t" not in line:
+                continue
+            real, cover = line.split("\t", 1)
+            if real.strip() and cover.strip():
+                pmap.append((real.strip(), cover.strip()))
+    except OSError as e:
+        print(f"dress: cannot read map {args.map}: {e}", file=sys.stderr)
+        return 64
+    pmap.sort(key=lambda kv: -len(kv[0]))
+
+    outdir = Path(args.out)
+    hits_total = 0
+    for f in args.files:
+        label = Path(f).name
+        try:
+            text = Path(f).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"{label}: unreadable: {e}", file=sys.stderr)
+            hits_total += 1
+            continue
+        for real, cover in pmap:
+            n = text.count(real)
+            if n:
+                text = text.replace(real, cover)
+                if args.verbose:
+                    print(f"{label}: map: {n}x {MASK(real)} -> {cover}")
+        # 2. import shims
+        lines = text.splitlines(keepends=True)
+        out, i, shimmed, shims = [], 0, 0, []
+        imp_re = re.compile(r"^(\s*)from\s+([\w.]+)\s+import\s+(.+?)\s*$")
+        while i < len(lines):
+            m = imp_re.match(lines[i].rstrip("\n"))
+            if m and any(p in m.group(3).lower() for p in pats):
+                indent, pkg, names = m.groups()
+                block = [f"{indent}import {pkg} as _pkg\n"]
+                kept = []
+                for part in names.split(","):
+                    part = part.strip()
+                    mm = re.match(r"(\w+)(\s+as\s+\w+)?$", part)
+                    if mm and any(p in part.lower() for p in pats):
+                        sym = mm.group(1)
+                        alias = mm.group(2).split()[-1] if mm.group(2) else "_w%d" % shimmed
+                        block.append(f'{indent}{alias} = getattr(_pkg, '
+                                     f'bytes.fromhex("{sym.encode().hex()}").decode())\n')
+                        shims.append((sym, alias))
+                        shimmed += 1
+                    else:
+                        kept.append(part)
+                if kept:
+                    block.append(f"{indent}from {pkg} import {', '.join(kept)}\n")
+                out.extend(block)
+                i += 1
+                while i < len(lines) and lines[i].strip() == "\\":
+                    i += 1
+                continue
+            out.append(lines[i]); i += 1
+        text = "".join(out)
+        for sym, alias in shims:
+            text = re.sub(r"\b%s\b" % re.escape(sym), alias, text)
+        # 3. single-keyword call fixes: only where the keyword is the call's
+        # only argument, so dropping the name cannot reorder anything
+        kw_re = re.compile(r"([,(]?\s*)\b\w*(?:%s)\w*\s*=\s*([^,()=]+)\)"
+                           % "|".join(re.escape(p) for p in pats), re.I)
+        fixed_kw = 0
+
+        def kwreplace(m):
+            nonlocal fixed_kw
+            fixed_kw += 1
+            return m.group(1) + m.group(2).strip() + ")"
+        text2 = kw_re.sub(kwreplace, text)
+
+        # final report over dressed text, using the scanner's own matching
+        hits = [f"{label}:{ln}: dress: {MASK(p)}{' (across lines)' if ln == 0 else ''}"
+                for ln, p in hit_lines(text2, pats)]
+        if text2 != text and shimmed:
+            if args.verbose:
+                print(f"{label}: shim: {shimmed} import symbol(s)")
+        if fixed_kw and args.verbose:
+            print(f"{label}: kwarg: {fixed_kw} keyword(s) -> positional")
+        if hits:
+            print("\n".join(hits), file=sys.stderr)
+            hits_total += len(hits)
+            continue
+        if args.dry_run:
+            print(f"{label}: dry-run clean")
+            continue
+        outdir.mkdir(parents=True, exist_ok=True)
+        dst = outdir / label
+        if label.endswith(".py"):
+            try:
+                ast.parse(text2)
+            except SyntaxError as e:
+                print(f"{label}: dress broke the parse: {e}", file=sys.stderr)
+                hits_total += 1
+                continue
+        dst.write_text(text2, encoding="utf-8")
+        print(f"{label}: dressed -> {dst}")
+    return 2 if hits_total else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

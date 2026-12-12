@@ -1,0 +1,8 @@
+# term map — the substitution dictionary bin/dress applies before the scan.
+# TAB-separated: real term, then cover term. # lines and lines without a tab
+# are ignored; longest terms apply first. Copy to your own (gitignored) map
+# and use -m to point at it. Keep cover terms short, lowercase-ish and
+# themselves free of denylist tokens.
+secret-project-name	the warehouse expansion
+codeword1	widget-7
+codeword2	widget-9
