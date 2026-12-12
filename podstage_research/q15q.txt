@@ -1,0 +1,1 @@
+Diffusion-style text models: writer unions, native support, smallest editable artifact, structural traps - cited.

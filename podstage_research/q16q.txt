@@ -1,0 +1,1 @@
+Small ungated artifacts for gated/unusual architectures: RWKV x060, Gemma-3-like, granite-4.0 ladder, Falcon-Mamba - exact writer paths + byte counts.
