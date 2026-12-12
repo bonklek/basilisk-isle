@@ -1,0 +1,1 @@
+Gaps: Whisper smallest artifacts + decoder writers + audio-conditional loss; ungated MLA <30GB with writer paths; families where the writer is not o/down-proj-class

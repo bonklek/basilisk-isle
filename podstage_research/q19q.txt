@@ -1,0 +1,1 @@
+Popularity census: top-40 open-weight text/seq2seq/ASR models by downloads, grouped by architecture family, smallest ungated artifacts + writer paths, naming outliers flagged
