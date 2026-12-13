@@ -77,6 +77,7 @@ expect_block "pod missing denylist" "" env POD_FORBIDDEN="$tmp/none.txt" "$POD" 
 expect_pass "pod patterns-only when asked" env POD_FORBIDDEN="$tmp/none.txt" POD_NO_DENYLIST=1 "$POD" t-nodeny -f "$tmp/clean.txt" "q"
 printf 'Ping ops at (415) 555-0132.\n' > "$tmp/phone.txt"
 expect_pass "pod --allow category" "$POD" t-allow --allow pii.phone -f "$tmp/phone.txt" "q"
+expect_pass "pod --lit accepted" "$POD" t-lit --lit -f "$tmp/phone.txt" "q"
 POD_ALLOW=1 "$POD" t-override -f "$tmp/dirty.txt" "q" >/dev/null 2>&1
 [ -s "$ROOT/pods/t-override/allow.log" ] && ok || bad "POD_ALLOW=1 did not write allow.log"
 mkdir -p "$tmp/keep" && touch "$tmp/keep/canary"

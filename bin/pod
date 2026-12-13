@@ -31,6 +31,7 @@ while [ $# -gt 1 ]; do
     --tools) tools="$2"; shift 2;;
     --system) system="$2"; shift 2;;
     --allow) allow="$2"; shift 2;;
+    --lit) LIT=1; shift;;
     -f) files+=("$2"); shift 2;;
     --*) die "unknown option: $1";;
     *) break;;
@@ -64,7 +65,19 @@ if [ "${POD_MODEL_STRICT:-0}" = 1 ]; then
   pi --list-models 2>/dev/null | awk -v p="$mprov" -v m="$mid" '$1==p && $2==m {f=1} END{exit !f}' \
     || die "POD_MODEL_STRICT: $model is not in the live registry (see pi --list-models); refusing silent passthrough"
 fi
-[ -n "$system" ] || system="Work only from the provided files and the question. Never speculate about the client or other projects."
+# 12-13 mx33 postmortem: the files-only default fiction is WRONG for
+# literature-digest lanes - an honest pod reads "work only from the
+# provided files", correctly reports "no searches were run", and burns
+# the timeout returning UNVERIFIED rows. --lit swaps in the
+# search-authorization fiction (search actively; the topic may be known,
+# the project never). Explicit --system still wins over both defaults.
+if [ -z "$system" ]; then
+  if [ "${LIT:-0}" = 1 ]; then
+    system="You are a literature clerk for a third-party review. Use your web search tool actively; the answer is NOT in the provided files, they only scope the topic. Cite a source URL per claim. Never speculate about the client or other projects."
+  else
+    system="Work only from the provided files and the question. Never speculate about the client or other projects."
+  fi
+fi
 
 # staged files: regular files only, unique basenames (a collision would
 # silently drop one file)
