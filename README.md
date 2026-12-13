@@ -27,10 +27,17 @@ The agent never receives anything you did not stage:
         --system "task brief..." -f file1 -f file2 "the question"
 
 - `NAME` — pod name. The task runs in `pods/NAME/`; stdout+stderr are
-  captured to `pods/NAME/out.txt`. The whole `pods/` tree is generated
-  output and gitignored.
+  captured to `pods/NAME/out.txt`. A blocked fire instead leaves
+  `pods/NAME/blocked.txt`: a masked scan record plus timestamp, so the
+  evidence of what was refused survives even though nothing was sent.
+  The whole `pods/` tree is generated output and gitignored — each fire
+  wipes and re-creates `pods/NAME/`.
 - `--model` — external agent to run; falls back to `$POD_MODEL`, and one
-  of the two is required.
+  of the two is required. A retired or typo'd id is not rejected by the
+  runner: it answers as an unidentified passthrough behind a
+  `not found ... Using custom model id` warning. Set
+  `POD_MODEL_STRICT=1` to refuse any id absent from `pi --list-models`
+  before a token is spent.
 - `--tools` — opt-in tool allow-list, e.g. `read`. The default denies pi's
   write-side tools (`functions.bash`, `functions.edit`, `functions.write`)
   and keeps server-side search; `POD_NO_TOOLS=1` strips every tool
@@ -43,7 +50,10 @@ The agent never receives anything you did not stage:
 - `--allow` — comma-separated scanner categories to skip for this pod,
   e.g. `pii.email` (`bin/pod-scan --list-categories` lists them).
 - `-f` — stage a regular file into the pod (repeatable). Copies keep their
-  basenames; two files with the same basename are refused.
+  basenames; two files with the same basename are refused. Stage the
+  live files by absolute path: `pods/NAME/` is wiped per fire, and
+  sources already inside it are materialized to a holding dir first so
+  they survive the wipe.
 - The final argument is the question.
 
 ## The leak check
@@ -173,6 +183,7 @@ What it does **not** protect yet:
 | `POD_MEMORY` | container memory limit (default `1g`) |
 | `POD_EGRESS_EXTRA` | extra comma-separated host:port pairs the container may reach |
 | `POD_MODEL` | default external agent when `--model` is omitted |
+| `POD_MODEL_STRICT` | `1` = refuse model ids absent from the live `pi --list-models` registry (no silent passthrough) |
 | `POD_AGENT_DIR` | runner profile directory (default `~/.pi/agent`) |
 
 ## Layout

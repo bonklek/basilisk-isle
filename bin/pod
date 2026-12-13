@@ -42,6 +42,17 @@ question="$1"
 # would see only the path, not the file
 case "$question" in @*) die "the question may not start with @ (pi reads it as a file); stage files with -f";; esac
 [ -n "$model" ] || die "no agent: pass --model or set POD_MODEL"
+# POD_MODEL_STRICT=1 refuses silent passthrough: a retired or typo'd id
+# otherwise "works" against an unidentified responder (12-12: a whole
+# evening of reports came back under a WARNING "not found ... Using
+# custom model id"). Check the live registry before ANY token is spent.
+if [ "${POD_MODEL_STRICT:-0}" = 1 ]; then
+  command -v pi >/dev/null || die "POD_MODEL_STRICT=1 requires pi on PATH"
+  mprov="${model%%/*}"; mid="${model#*/}"; mid="${mid%%:*}"
+  [ -n "$mprov" ] && [ "$mprov" != "$model" ] || die "POD_MODEL_STRICT: model must be provider/id[:thinking], got $model"
+  pi --list-models 2>/dev/null | awk -v p="$mprov" -v m="$mid" '$1==p && $2==m {f=1} END{exit !f}' \
+    || die "POD_MODEL_STRICT: $model is not in the live registry (see pi --list-models); refusing silent passthrough"
+fi
 [ -n "$system" ] || system="Work only from the provided files and the question. Never speculate about the client or other projects."
 
 # staged files: regular files only, unique basenames (a collision would
@@ -54,8 +65,25 @@ for f in "${files[@]+"${files[@]}"}"; do
   seen+="$b"$'\n'
 done
 
-out="$ROOT/pods/$name"; rm -rf "$out"; mkdir -p "$out/staged"
+out="$ROOT/pods/$name"
+# an -f source INSIDE pods/NAME/ (the hand-pre-staged-dir case; bit the
+# 12-12 guile chain twice) would be deleted by our own wipe below, so
+# materialize such sources to a holding dir before the wipe.
+hold=""
+for f in "${files[@]+"${files[@]}"}"; do
+  case "$f" in "$out"/*) hold=$(mktemp -d);; esac
+done
+if [ -n "$hold" ]; then
+  nf=${#files[@]}; i=0
+  while [ "$i" -lt "$nf" ]; do
+    cp "${files[$i]}" "$hold/" || die "cannot materialize ${files[$i]} into $hold"
+    files[$i]="$hold/$(basename "${files[$i]}")"
+    i=$((i+1))
+  done
+fi
+rm -rf "$out"; mkdir -p "$out/staged"
 for f in "${files[@]+"${files[@]}"}"; do cp "$f" "$out/staged/$(basename "$f")"; done
+if [ -n "$hold" ]; then rm -rf "$hold"; fi
 
 # the wall that matters: nothing leaves unless the scanner passes it
 [ -z "$allow" ] || echo "$(date -u +%FT%TZ) --allow $allow: scan categories skipped for pod $name" >> "$out/allow.log"
@@ -68,11 +96,21 @@ else
   if [ -s "$POD_FORBIDDEN" ]; then
     scan+=(--denylist "$POD_FORBIDDEN")
   elif [ "${POD_NO_DENYLIST:-0}" != 1 ]; then
-    echo "POD BLOCKED: denylist $POD_FORBIDDEN is missing or empty (set POD_NO_DENYLIST=1 to run on patterns only)" >&2; exit 2
+    echo "POD BLOCKED: denylist $POD_FORBIDDEN is missing or empty (set POD_NO_DENYLIST=1 to run on patterns only)" >&2
+    echo "# POD BLOCKED $(date -u +%FT%TZ) pod=$name: denylist missing or empty; nothing was sent" > "$out/blocked.txt"
+    exit 2
   fi
   shopt -s nullglob; staged=("$out"/staged/*); shopt -u nullglob
-  if ! "${scan[@]}" "${staged[@]+"${staged[@]}"}"; then
-    echo "POD BLOCKED: sensitive data found (see above); nothing was sent" >&2; exit 2
+  # NB: assign inside `if !` on purpose - a bare scan_out=$(...) whose
+  # command fails would abort the whole launcher under set -e before
+  # the block branch could write its audit trail.
+  if ! scan_out="$("${scan[@]}" "${staged[@]+"${staged[@]}"}" 2>&1)"; then
+    printf '%s\n' "$scan_out" > "$out/scan.log"
+    { echo "# POD BLOCKED $(date -u +%FT%TZ) pod=$name: masked scan record below; nothing was sent";
+      sed -n '1,40p' "$out/scan.log"; } > "$out/blocked.txt"
+    printf '%s\n' "$scan_out" >&2
+    echo "POD BLOCKED: sensitive data found (see above; masked record pods/$name/blocked.txt); nothing was sent" >&2
+    exit 2
   fi
 fi
 
