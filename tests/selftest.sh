@@ -14,7 +14,11 @@
 #      through the egress proxy (skipped without Docker);
 #   6. bin/pod-stage-repo writes a review copy with a MANIFEST and
 #      paste-safe per-file masked findings, and fails closed on
-#      basename collisions.
+#      basename collisions;
+#   7. launcher integrity: -f sources inside pods/NAME/ survive the
+#      per-fire wipe (materialize), blocks write a masked blocked.txt
+#      audit trail, and POD_MODEL_STRICT refuses ids absent from the
+#      live pi registry.
 # All data is synthetic. No external agent is launched.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -274,6 +278,30 @@ grep -q "$sdir" "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS carry ho
 [ "$(awk -F'\t' '$1=="risky.py"{print $4}' "$tmp/stage2/MANIFEST.tsv")" -ge 1 ] && ok || bad "stage-repo: MANIFEST findings count wrong for the dirty file"
 "$STAGE" --out "$tmp/stage3" --forbidden "$DENY" "$sdir/notes.md" "$tmp/sdir2/notes.md" >/dev/null 2>&1
 [ $? -eq 64 ] && ok || bad "stage-repo: a basename collision did not fail closed"
+
+# 7. launcher integrity (bin/pod; 12-12 guile-chain postmortem)
+# 7a. an -f source inside pods/NAME/ must survive the per-fire wipe
+mkdir -p "$ROOT/pods/t-inside/staged"
+printf 'CLEAN-CONTENT\n' > "$ROOT/pods/t-inside/staged/x.py"
+POD_DRY=1 POD_MODEL=x/y "$POD" t-inside -f "$ROOT/pods/t-inside/staged/x.py" "q" >/dev/null 2>&1 \
+  && ok || bad "launcher: -f source inside pods/NAME died instead of materializing"
+# 7b. a blocked fire leaves a masked blocked.txt audit trail
+printf 'codeword1\n' > "$tmp/leak7.txt"
+outp=$(POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-block -f "$tmp/leak7.txt" "q" 2>&1); rc=$?
+[ $rc -eq 2 ] && ok || bad "launcher: denylist hit did not block (rc $rc)"
+[ -s "$ROOT/pods/t-block/blocked.txt" ] && ok || bad "launcher: block wrote no blocked.txt"
+grep -q 'POD BLOCKED' "$ROOT/pods/t-block/blocked.txt" && ok || bad "launcher: blocked.txt lacks the BLOCKED header"
+grep -q 'codeword1' "$ROOT/pods/t-block/blocked.txt" && bad "launcher: blocked.txt carries a RAW token" || ok
+# 7c. POD_MODEL_STRICT refuses an id absent from the live registry
+if command -v pi >/dev/null; then
+  POD_MODEL_STRICT=1 POD_DRY=1 POD_MODEL="selftest-nope/fake-id" "$POD" t-strict "q" >/dev/null 2>&1 \
+    && bad "launcher: strict mode passed an unknown model id" || ok
+  liveid=$(pi --list-models 2>/dev/null | awk 'NR>1 && NF>=2 {print $1"/"$2; exit}')
+  if [ -n "$liveid" ]; then
+    POD_MODEL_STRICT=1 POD_DRY=1 POD_MODEL="$liveid" "$POD" t-strict2 "q" >/dev/null 2>&1 \
+      && ok || bad "launcher: strict mode rejected the live id $liveid"
+  fi
+fi
 
 echo "selftest: $pass passed, $fail failed"
 [ $fail -eq 0 ] && echo "SELFTEST PASS" || { echo "SELFTEST FAIL"; exit 1; }
