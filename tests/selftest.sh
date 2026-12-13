@@ -11,7 +11,10 @@
 #      sends no tools, no context files, no skills and no local paths;
 #   5. container mode ships one provider's access token only, mounts no
 #      host path, leaks nothing, and can reach only allowlisted hosts
-#      through the egress proxy (skipped without Docker).
+#      through the egress proxy (skipped without Docker);
+#   6. bin/pod-stage-repo writes a review copy with a MANIFEST and
+#      paste-safe per-file masked findings, and fails closed on
+#      basename collisions.
 # All data is synthetic. No external agent is launched.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -250,6 +253,27 @@ const direct = () => new Promise(res => { const s = net.connect({host: "1.1.1.1"
 else
   echo "skip: container tests need a running Docker daemon and pi"
 fi
+
+# 6. pod-stage-repo: a repo-review copy with manifest + per-file masked
+#    findings, so bin/pod's --allow becomes triage instead of a guess
+STAGE="$ROOT/bin/pod-stage-repo"
+sdir="$tmp/stage-src"; mkdir -p "$sdir" "$tmp/sdir2"
+printf 'quarterly figures look fine\n' > "$sdir/notes.md"
+printf 'status = "codeword1 pilot"\n' > "$sdir/risky.py"
+cp "$sdir/notes.md" "$tmp/sdir2/notes.md"
+"$STAGE" --out "$tmp/stage1" --forbidden "$DENY" "$sdir/notes.md" >/dev/null 2>&1
+[ $? -eq 0 ] && ok || bad "stage-repo: a clean file did not exit 0"
+[ "$(awk -F'\t' 'NR==2{print $1}' "$tmp/stage1/MANIFEST.tsv")" = notes.md ] && ok || bad "stage-repo: MANIFEST missing the staged name"
+[ "$(awk -F'\t' 'NR==2{print length($3)}' "$tmp/stage1/MANIFEST.tsv")" = 64 ] && ok || bad "stage-repo: MANIFEST sha256 field is not a sha256"
+"$STAGE" --out "$tmp/stage2" --forbidden "$DENY" "$sdir/notes.md" "$sdir/risky.py" >/dev/null 2>&1
+[ $? -eq 2 ] && ok || bad "stage-repo: a finding did not exit 2"
+[ -f "$tmp/stage2/notes.md" ] && [ -f "$tmp/stage2/risky.py" ] && ok || bad "stage-repo: findings did not still write the copy"
+grep -q '^# risky.py$' "$tmp/stage2/FINDINGS.txt" && ok || bad "stage-repo: FINDINGS does not group under the file name"
+grep -q 'codeword1' "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS leaked a raw token" || ok
+grep -q "$sdir" "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS carry host paths (not paste-safe)" || ok
+[ "$(awk -F'\t' '$1=="risky.py"{print $4}' "$tmp/stage2/MANIFEST.tsv")" -ge 1 ] && ok || bad "stage-repo: MANIFEST findings count wrong for the dirty file"
+"$STAGE" --out "$tmp/stage3" --forbidden "$DENY" "$sdir/notes.md" "$tmp/sdir2/notes.md" >/dev/null 2>&1
+[ $? -eq 64 ] && ok || bad "stage-repo: a basename collision did not fail closed"
 
 echo "selftest: $pass passed, $fail failed"
 [ $fail -eq 0 ] && echo "SELFTEST PASS" || { echo "SELFTEST FAIL"; exit 1; }

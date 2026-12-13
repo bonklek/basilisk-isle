@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# pod-stage-repo — build the pod-reviewable COPY for a scoped repo review.
+#
+# Handing a subtask to an external agent often needs a slice of a real
+# repo, not just ad-hoc files. Before anything is sent, a human needs to
+# see what the wall found IN EACH FILE — otherwise --allow becomes a
+# guess. This stages the given sources into an out dir, records a
+# MANIFEST (name, bytes, sha256 per staged file), and runs bin/pod-scan
+# per file, collecting masked findings into FINDINGS.txt grouped by
+# file. Nothing is sent here: bin/pod stays the send gate; this is the
+# triage step that makes its --allow decisions evidence-based.
+#
+#   pod-stage-repo --out DIR [--forbidden FILE] SRC [SRC...]
+#
+# Exit codes: 0 = every staged file clean; 2 = findings in at least one
+# file (the copy and MANIFEST are still written for triage); 64 = usage
+# error. Findings are pod-scan's masked excerpts, so the report itself
+# is safe to paste into a ticket.
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCAN="$ROOT/bin/pod-scan"
+: "${POD_FORBIDDEN:=$ROOT/share/forbidden.txt}"
+die(){ echo "pod-stage-repo: $*" >&2; exit "${2:-64}"; }
+
+out=""; forbidden="$POD_FORBIDDEN"; srcs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2;;
+    --forbidden) forbidden="$2"; shift 2;;
+    --*) die "unknown option: $1";;
+    *) srcs+=("$1"); shift;;
+  esac
+done
+[ -n "$out" ] || die "usage: pod-stage-repo --out DIR [--forbidden FILE] SRC..."
+[ ${#srcs[@]} -gt 0 ] || die "no source files given"
+[ -x "$SCAN" ] || die "missing scanner: $SCAN"
+[ -f "$forbidden" ] || die "denylist $forbidden is missing (see POD_FORBIDDEN)"
+
+mkdir -p "$out" || die "cannot create $out"
+total_findings=0; staged=0
+names=(); srcof=()   # bash 3.2 on the host: no associative arrays
+: > "$out/FINDINGS.txt"
+manifest="$out/MANIFEST.tsv"
+: > "$manifest"
+printf 'name\tbytes\tsha256\tfindings\n' >> "$manifest"
+for src in "${srcs[@]}"; do
+  [ -f "$src" ] || die "not a file: $src"
+  base="$(basename "$src")"
+  dup=""
+  if [ ${#names[@]} -gt 0 ]; then
+    for i in "${!names[@]}"; do
+      [ "${names[$i]}" = "$base" ] && dup="${srcof[$i]}"
+    done
+  fi
+  [ -z "$dup" ] || die "basename collision: $base (from $src and $dup)"
+  names+=("$base"); srcof+=("$src")
+  cp "$src" "$out/$base"
+  bytes=$(wc -c < "$out/$base" | tr -d ' ')
+  sh=$(shasum -a 256 "$out/$base" | cut -d' ' -f1)
+  fnds=$("$SCAN" --denylist "$forbidden" "$out/$base" 2>&1 >/dev/null); rc=$?
+  case $rc in
+    0) n=0;;
+    2) printf '# %s\n%s\n' "$base" "$fnds" >> "$out/FINDINGS.txt"
+       n=$(grep -c ": " <<<"$fnds");;
+    *) die "scanner failed on $src (rc $rc)";;
+  esac
+  printf '%s\t%s\t%s\t%s\n' "$base" "$bytes" "$sh" "$n" >> "$manifest"
+  total_findings=$((total_findings + n)); staged=$((staged + 1))
+done
+echo "STAGED $staged file(s) into $out; MANIFEST written; findings: $total_findings"
+[ "$total_findings" -eq 0 ] || { echo "see $out/FINDINGS.txt (masked) before granting any --allow"; exit 2; }

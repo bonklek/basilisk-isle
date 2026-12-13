@@ -105,6 +105,21 @@ And when the agent patches your code back, forbid new vocabulary ("comment
 text may only reuse words already in the file"), or its replies will
 slowly re-import the words you masked out.
 
+Sometimes renaming is the wrong answer: architecture reviews need the
+real identifiers, because a renamed copy invites the reviewer to invent
+APIs around the renamed symbols, and a review that cannot cite what it
+read is worth less than the leak it avoided. For those reviews, stage
+the originals and triage instead:
+
+    bin/pod-stage-repo --out pods/NAME/copy src/engine.py src/tests.py
+
+It writes the copy, a `MANIFEST.tsv` (name, bytes, sha256, findings per
+file) and paste-safe `FINDINGS.txt` (pod-scan's masked excerpts, grouped
+by file, no host paths). Exit 2 means at least one file has findings:
+read them, and grant `bin/pod --allow` only for categories you can
+justify file by file — the manifest then records exactly what the agent
+was shown, by hash.
+
 ## Container isolation
 
 `POD_ISOLATION=container` runs pi in a throwaway Docker container built from
@@ -170,6 +185,10 @@ What it does **not** protect yet:
   brief over two input lists and diff the off-format line count, to check
   that a cheap external agent follows a strict output format before it
   sees staged real work.
+- `bin/pod-stage-repo` — review-copy stager: copies the sources you name,
+  writes a MANIFEST (bytes + sha256 per file) and paste-safe masked
+  findings per file, so `bin/pod --allow` decisions are made from
+  evidence instead of guesses.
 - `share/forbidden.txt.example` — template for the denylist.
 - `share/term-map.example.tsv` — template for `bin/dress` substitution pairs.
 - `tests/selftest.sh` — every synthetic leak in `tests/fixtures/leaks.tsv`
