@@ -36,7 +36,18 @@ while [ $# -gt 1 ]; do
     *) break;;
   esac
 done
-[ $# -eq 1 ] || die "expected exactly one question after the options"
+# 12-12 trio launch: `-f A B` (forgetting the second -f) lands file B
+# here as an extra token; the old message ("expected exactly one") did
+# not say which mistake is most common, and the die fires BEFORE any
+# pods/NAME dir exists, so a launcher that discards stderr sees
+# nothing at all. Name the usual shape and the no-trace caveat.
+if [ $# -ne 1 ]; then
+  if [ $# -gt 1 ]; then
+    die "expected exactly one question after the options, got $# tokens - a token right after an -f value usually means a missing -f (every staged file needs its own -f); note this fires before pods/NAME exists, so keep the launcher's stderr"
+  else
+    die "expected exactly one question after the options (none given)"
+  fi
+fi
 question="$1"
 # pi reads an argument that starts with @ as a file to attach: the scanner
 # would see only the path, not the file

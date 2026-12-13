@@ -292,6 +292,9 @@ outp=$(POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-block -f "$tmp/lea
 [ -s "$ROOT/pods/t-block/blocked.txt" ] && ok || bad "launcher: block wrote no blocked.txt"
 grep -q 'POD BLOCKED' "$ROOT/pods/t-block/blocked.txt" && ok || bad "launcher: blocked.txt lacks the BLOCKED header"
 grep -q 'codeword1' "$ROOT/pods/t-block/blocked.txt" && bad "launcher: blocked.txt carries a RAW token" || ok
+# 7d. the extra-token die names the common -f-A-B mistake (12-12 trio
+# launch: -f A B lost a whole pod fire, and the message was swallowed)
+poserr=$(POD_DRY=1 "$POD" t-pos "$PWD/share/forbidden.txt" "$PWD/README.md" "q" 2>&1)   && bad "launcher: extra token after -f value accepted"   || { case "$poserr" in *"missing -f"*) ok;; *) bad "launcher: extra-token die does not name the -f mistake: $poserr";; esac; }
 # 7c. POD_MODEL_STRICT refuses an id absent from the live registry
 if command -v pi >/dev/null; then
   POD_MODEL_STRICT=1 POD_DRY=1 POD_MODEL="selftest-nope/fake-id" "$POD" t-strict "q" >/dev/null 2>&1 \
