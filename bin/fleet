@@ -1,0 +1,74 @@
+#!/bin/sh
+# bin/fleet - parallel dispatch of several pod lanes from one spec file.
+#
+# A fleet is a small set of pods fired together on pieces of one workload:
+# each line of the spec names one pod, so a big job becomes many short
+# lanes without a bespoke launcher script every time.
+#
+#   fleet [-D] [-c CONTRACT] [-r RETURN] [-t TOOLS] SPEC
+#
+# SPEC lines are TAB-separated fields:
+#
+#   TAG   MODEL                      FRAGFILE   the question for this lane
+#
+#   (one physical line per lane; write \n inside the question for real
+#   newlines - the launcher expands them. When GENERATING the spec with
+#   printf, escape it as \\n, or printf will embed a real newline and
+#   the question's tail will be read as a second, broken lane.)
+#
+# @CONTRACT@ and @RET@ inside a lane question expand to the contents of
+# the -c and -r files (the shared preamble every lane must see). Each
+# lane runs bin/pod NAME-TAG with --tools TOOLS (default
+# "read,grep,find,ls" - lanes that only answer never need write tools)
+# and -f FRAGFILE, and writes its summary to FRAGDIR/podlog_TAG.
+#
+#   -D   dry run: print the launch lines and exit 0 without dispatching.
+#
+# Exits 0 when every lane finished; a lane's own status is in its podlog
+# and pods/NAME-TAG/. Nothing here ranks or judges answers - that is the
+# caller's job (see bin/unfence for the mechanical part of it).
+set -e
+d=""; c=""; r=""; tools="read,grep,find,ls"
+while [ $# -gt 1 ]; do
+  case "$1" in
+    -D) d=1;;
+    -c) c="$2"; shift;;
+    -r) r="$2"; shift;;
+    -t) tools="$2"; shift;;
+    *) break;;
+  esac
+  shift
+done
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: fleet [-D] [-c CONTRACT] [-r RETURN] [-t TOOLS] SPEC" >&2; exit 2; }
+spec="$1"
+here=$(cd "$(dirname "$0")" && pwd)
+CON=$([ -n "$c" ] && cat "$c" || true)
+RET=$([ -n "$r" ] && cat "$r" || true)
+pids=""; n=0
+while IFS="$(printf '\t')" read -r tag model frag goal; do
+  [ -n "$tag" ] || continue
+  case "$tag" in \#*) continue;; esac
+  [ -n "$model" ] && [ -n "$frag" ] && [ -f "$frag" ] || { echo "fleet: bad spec line for $tag (need TAG<TAB>MODEL<TAB>FRAG<TAB>question, frag readable)" >&2; exit 2; }
+  # goals live on ONE physical spec line; embed real newlines as \n and
+  # this line turns them back into text (printf %b).
+  goal=$(printf '%b' "$goal")
+  # @CONTRACT@/@RET@ expansion uses shell substitution (not sed) because
+  # the preamble files are multi-line by design.
+  q=${goal//@CONTRACT@/$CON}
+  q=${q//@RET@/$RET}
+  dir=$(dirname "$frag")
+  n=$((n+1))
+  if [ -n "$d" ]; then
+    echo "DRY: pod $tag --model $model --tools $tools -f $frag <question ${#q} chars> -> $dir/podlog_$tag"
+    continue
+  fi
+  "$here/pod" "$tag" --model "$model" --tools "$tools" -f "$frag" "$q" > "$dir/podlog_$tag" 2>&1 &
+  pids="$pids $!"
+done < "$spec"
+[ "$n" -eq 0 ] && { echo "fleet: spec had no lanes" >&2; exit 2; }
+[ -n "$d" ] && exit 0
+rc=0
+for p in $pids; do wait "$p" || rc=1; done
+find "$(dirname "$spec")" -name 'podlog_*' -newer "$spec" -exec wc -c {} + 2>/dev/null || true
+echo "fleet: all lanes done rc=$rc"
+exit $rc
