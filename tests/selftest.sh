@@ -307,5 +307,36 @@ if command -v pi >/dev/null; then
   fi
 fi
 
+# --- fleet + unfence: the merge tooling is tested without network ------
+FT=$(mktemp -d)
+printf 'x=1\n' > "$FT/frag.py"
+# dry run: one lane with escaped newlines expands and exits 0
+printf 't1\tfake:low\t%s/frag.py\tline one\\nline two\\n@RET@\n' "$FT" > "$FT/spec"
+printf 'THE RETURN PREAMBLE\n' > "$FT/ret"
+if bin/fleet -D -r "$FT/ret" "$FT/spec" 2>&1 | grep -q 'question .*chars'; then ok; else bad "fleet: dry run lost the question"; fi
+# missing fragment file is a hard spec error
+printf 't2\tfake:low\t%s/nope.py\tq\n' "$FT" > "$FT/bad.spec"
+bin/fleet -D "$FT/bad.spec" >/dev/null 2>&1 && bad "fleet: accepted missing fragment" || ok
+# comment-only spec: no lanes
+printf '# nothing\n' > "$FT/empty.spec"
+bin/fleet -D "$FT/empty.spec" >/dev/null 2>&1 && bad "fleet: accepted empty spec" || ok
+# unfence: largest block wins, byte claim verified, prose ignored
+printf 'notes\n```python\nx=1\n```\nmore\n```python\nx=1\ny=2\n```\nBYTES=8\nWHAT-THIS-MISSES: none really\n' > "$FT/ans.txt"
+printf 'x=3\n' > "$FT/orig.py"
+out=$(bin/unfence "$FT/ans.txt" "$FT/orig.py" 2>&1) && [ $? -eq 0 ] \
+  && echo "$out" | grep -q 'DELTA=+4 COMPILES' && echo "$out" | grep -q 'MATCH' \
+  && echo "$out" | grep -q 'MISSES.*none really' && ok || bad "unfence: valid answer misread: $out"
+# byte claim mismatch is flagged
+printf '```python\nx=11\n```\nBYTES=999\n' > "$FT/ans2.txt"
+bin/unfence "$FT/ans2.txt" "$FT/orig.py" | grep -q MISMATCH && ok || bad "unfence: missed claim mismatch"
+# @-spacing un-cloak restores the original arithmetic
+printf '```python\nx @ y\n```\n' > "$FT/ans3.txt"
+printf 'x@y\n' > "$FT/orig3.py"
+bin/unfence -s "$FT/ans3.txt" "$FT/orig3.py" | grep -q 'DELTA=+0 COMPILES' && ok || bad "unfence: -s un-cloak failed"
+# no fence / broken fence exit nonzero
+printf 'just prose\n' > "$FT/ans4.txt"; bin/unfence "$FT/ans4.txt" "$FT/orig.py" >/dev/null 2>&1 && bad "unfence: prose accepted" || ok
+printf '```python\nif 1\n```\n' > "$FT/ans5.txt"; bin/unfence "$FT/ans5.txt" "$FT/orig.py" >/dev/null 2>&1 && bad "unfence: broken syntax accepted" || ok
+rm -rf "$FT"
+
 echo "selftest: $pass passed, $fail failed"
 [ $fail -eq 0 ] && echo "SELFTEST PASS" || { echo "SELFTEST FAIL"; exit 1; }

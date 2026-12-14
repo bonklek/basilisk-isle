@@ -1,0 +1,60 @@
+#!/bin/sh
+# bin/unfence - the mechanical half of merging a lane's answer.
+#
+# Lanes that replace text answer with one fenced block plus prose notes.
+# This tool extracts the block and measures it against the original, so
+# adoption is decided by numbers and a compile, never by rereading prose:
+#
+#   unfence ANSWER ORIG [-o CANDFILE]
+#
+#   - picks the LARGEST fenced block in ANSWER (```python or plain ```),
+#   - restores "@"-spacing if -u style scans had guarded the source:
+#     occurrences of " @ " between single-letter names are left alone -
+#     the flag -s reverses "x@y" -> "x @ y" added for a transport scan,
+#   - compiles the block (language python) and prints COMPILES or the
+#     syntax error,
+#   - prints ORIG bytes, CAND bytes, DELTA, and whether the answer's own
+#     BYTES= claim (if present) matches the real count - a lane whose
+#     byte claim is off gets its arithmetic double-checked.
+#
+#   -o CANDFILE   write the candidate block to CANDFILE.
+#
+# Exit: 0 block found and compiles; 1 no block; 2 block does not compile;
+# 3 usage. Judgement (does it preserve behaviour?) stays with the caller.
+if [ $# -lt 2 ]; then echo "usage: unfence ANSWER ORIG [-s] [-o CANDFILE]" >&2; exit 3; fi
+python3 - "$@" <<'PY'
+import re, sys, pathlib
+args = sys.argv[1:]
+pos, i = [], 0
+while i < len(args):
+    if args[i] == "-o": i += 2; continue
+    if args[i] == "-s": i += 1; continue
+    pos.append(args[i]); i += 1
+ans, orig = pos[0], pos[1]
+uncloak = "-s" in args
+out = args[args.index("-o")+1] if "-o" in args else None
+t = pathlib.Path(ans).read_text()
+blocks = re.findall(r"```(?:python)?\n(.*?)```", t, re.S)
+if not blocks:
+    print("UNFENCE: no fenced block in answer"); sys.exit(1)
+cand = max(blocks, key=len)
+if not cand.endswith("\n"): cand += "\n"
+if uncloak:
+    cand = re.sub(r"(\w) @ (\w)", r"\1@\2", cand)
+try:
+    compile(cand, "candidate", "exec"); ok = "COMPILES"
+except SyntaxError as ex:
+    ok = f"SYNTAX: {ex.msg} (line {ex.lineno})"
+o = pathlib.Path(orig).read_text()
+if not o.endswith("\n"): o += "\n"
+print(f"ORIG={len(o)} CAND={len(cand)} DELTA={len(cand)-len(o):+d} {ok}")
+m = re.search(r"BYTES=\s*(\d+)", t)
+if m:
+    print(f"CLAIM={m.group(1)} REAL={len(cand)} {'MATCH' if int(m.group(1))==len(cand) else 'MISMATCH'}")
+for line in t.splitlines():
+    if "WHAT-THIS-MISSES" in line and line.strip() != "WHAT-THIS-MISSES":
+        print("MISSES:", line.split("WHAT-THIS-MISSES",1)[1].strip().lstrip(": ").strip()[:300])
+if out:
+    pathlib.Path(out).write_text(cand); print(f"WROTE {out}")
+sys.exit(0 if ok == "COMPILES" else 2)
+PY
