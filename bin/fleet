@@ -42,13 +42,27 @@ done
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: fleet [-D] [-c CONTRACT] [-r RETURN] [-t TOOLS] SPEC" >&2; exit 2; }
 spec="$1"
 here=$(cd "$(dirname "$0")" && pwd)
-CON=$([ -n "$c" ] && cat "$c" || true)
-RET=$([ -n "$r" ] && cat "$r" || true)
-pids=""; n=0
-while IFS="$(printf '\t')" read -r tag model frag goal; do
-  [ -n "$tag" ] || continue
-  case "$tag" in \#*) continue;; esac
-  [ -n "$model" ] && [ -n "$frag" ] && [ -f "$frag" ] || { echo "fleet: bad spec line for $tag (need TAG<TAB>MODEL<TAB>FRAG<TAB>question, frag readable)" >&2; exit 2; }
+CON=""; RET=""
+if [ -n "$c" ]; then CON=$(cat "$c") || exit 2; fi
+if [ -n "$r" ]; then RET=$(cat "$r") || exit 2; fi
+# Validate and expand the full plan before launching any pod. Each tag owns
+# a single staging directory and log, so duplicates would race and overwrite.
+tags=(); models=(); frags=(); questions=(); dirs=()
+tab=$(printf '\t')
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in ''|\#*) continue;; esac
+  case "$line" in
+    *"$tab"*"$tab"*"$tab"*) ;;
+    *) echo "fleet: bad spec line (need TAG<TAB>MODEL<TAB>FRAG<TAB>question)" >&2; exit 2;;
+  esac
+  tag=${line%%"$tab"*}; rest=${line#*"$tab"}
+  model=${rest%%"$tab"*}; rest=${rest#*"$tab"}
+  frag=${rest%%"$tab"*}; goal=${rest#*"$tab"}
+  [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$tag" != *..* ]] || { echo "fleet: invalid lane tag" >&2; exit 2; }
+  [ -n "$model" ] && [ -n "$frag" ] && [ -f "$frag" ] && [ -r "$frag" ] && [ -n "$goal" ] || { echo "fleet: incomplete or unreadable spec line for $tag" >&2; exit 2; }
+  for previous in "${tags[@]}"; do
+    [ "$previous" != "$tag" ] || { echo "fleet: duplicate lane tag $tag" >&2; exit 2; }
+  done
   # goals live on ONE physical spec line; embed real newlines as \n and
   # this line turns them back into text (printf %b).
   goal=$(printf '%b' "$goal")
@@ -57,15 +71,22 @@ while IFS="$(printf '\t')" read -r tag model frag goal; do
   q=${goal//@CONTRACT@/$CON}
   q=${q//@RET@/$RET}
   dir=$(dirname "$frag")
-  n=$((n+1))
+  case "$q" in ""|@*) echo "fleet: invalid question for $tag" >&2; exit 2;; esac
+  tags+=("$tag"); models+=("$model"); frags+=("$frag"); questions+=("$q"); dirs+=("$dir")
+done < "$spec"
+n=${#tags[@]}
+[ "$n" -eq 0 ] && { echo "fleet: spec had no lanes" >&2; exit 2; }
+pids=""
+for ((i=0; i<n; i++)); do
+  tag=${tags[$i]}; model=${models[$i]}; frag=${frags[$i]}; q=${questions[$i]}
+  dir=${dirs[$i]}
   if [ -n "$d" ]; then
     echo "DRY: pod $tag --model $model --tools $tools -f $frag <question ${#q} chars> -> $dir/podlog_$tag"
     continue
   fi
   "$here/pod" "$tag" --model "$model" --tools "$tools" -f "$frag" "$q" > "$dir/podlog_$tag" 2>&1 &
   pids="$pids $!"
-done < "$spec"
-[ "$n" -eq 0 ] && { echo "fleet: spec had no lanes" >&2; exit 2; }
+done
 [ -n "$d" ] && exit 0
 rc=0
 for p in $pids; do wait "$p" || rc=1; done
