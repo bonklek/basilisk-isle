@@ -90,24 +90,19 @@ for f in "${files[@]+"${files[@]}"}"; do
 done
 
 out="$ROOT/pods/$name"
-# an -f source INSIDE pods/NAME/ (the hand-pre-staged-dir case; bit the
-# 12-12 guile chain twice) would be deleted by our own wipe below, so
-# materialize such sources to a holding dir before the wipe.
-hold=""
+# Snapshot every source before wiping this pod. Relative paths and symlinks
+# can refer into pods/NAME/ even when their spelling does not start with
+# the absolute output path. Keep the holding directory on the same
+# filesystem so promoting the complete staged snapshot is a rename.
+mkdir -p "$ROOT/pods"
+hold=$(mktemp -d "$ROOT/pods/.stage.XXXXXX")
+trap 'rm -rf "$hold"' EXIT
 for f in "${files[@]+"${files[@]}"}"; do
-  case "$f" in "$out"/*) hold=$(mktemp -d);; esac
+  cp "$f" "$hold/$(basename "$f")" || die "cannot materialize $f"
 done
-if [ -n "$hold" ]; then
-  nf=${#files[@]}; i=0
-  while [ "$i" -lt "$nf" ]; do
-    cp "${files[$i]}" "$hold/" || die "cannot materialize ${files[$i]} into $hold"
-    files[$i]="$hold/$(basename "${files[$i]}")"
-    i=$((i+1))
-  done
-fi
-rm -rf "$out"; mkdir -p "$out/staged"
-for f in "${files[@]+"${files[@]}"}"; do cp "$f" "$out/staged/$(basename "$f")"; done
-if [ -n "$hold" ]; then rm -rf "$hold"; fi
+rm -rf "$out"; mkdir -p "$out"
+mv "$hold" "$out/staged"
+trap - EXIT
 
 # the wall that matters: nothing leaves unless the scanner passes it
 [ -z "$allow" ] || echo "$(date -u +%FT%TZ) --allow $allow: scan categories skipped for pod $name" >> "$out/allow.log"

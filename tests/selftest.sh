@@ -284,8 +284,20 @@ grep -q "$sdir" "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS carry ho
 # 7a. an -f source inside pods/NAME/ must survive the per-fire wipe
 mkdir -p "$ROOT/pods/t-inside/staged"
 printf 'CLEAN-CONTENT\n' > "$ROOT/pods/t-inside/staged/x.py"
-POD_DRY=1 POD_MODEL=x/y "$POD" t-inside -f "$ROOT/pods/t-inside/staged/x.py" "q" >/dev/null 2>&1 \
+POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-inside -f "$ROOT/pods/t-inside/staged/x.py" "q" >/dev/null 2>&1 \
+  && grep -Fxq 'CLEAN-CONTENT' "$ROOT/pods/t-inside/staged/x.py" \
   && ok || bad "launcher: -f source inside pods/NAME died instead of materializing"
+mkdir -p "$ROOT/pods/t-relative/staged"
+printf 'CLEAN-RELATIVE\n' > "$ROOT/pods/t-relative/staged/x.py"
+(cd "$ROOT" && POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-relative -f pods/t-relative/staged/x.py "q") >/dev/null 2>&1 \
+  && grep -Fxq 'CLEAN-RELATIVE' "$ROOT/pods/t-relative/staged/x.py" \
+  && ok || bad "launcher: relative in-pod source was lost during wipe"
+mkdir -p "$ROOT/pods/t-alias/staged"
+printf 'CLEAN-ALIAS\n' > "$ROOT/pods/t-alias/staged/x.py"
+ln -s "$ROOT/pods/t-alias/staged/x.py" "$tmp/alias.py"
+POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-alias -f "$tmp/alias.py" "q" >/dev/null 2>&1 \
+  && grep -Fxq 'CLEAN-ALIAS' "$ROOT/pods/t-alias/staged/alias.py" \
+  && ok || bad "launcher: symlink to in-pod source was lost during wipe"
 # 7b. a blocked fire leaves a masked blocked.txt audit trail
 printf 'codeword1\n' > "$tmp/leak7.txt"
 outp=$(POD_FORBIDDEN="$DENY" POD_DRY=1 POD_MODEL=x/y "$POD" t-block -f "$tmp/leak7.txt" "q" 2>&1); rc=$?
