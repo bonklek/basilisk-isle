@@ -123,7 +123,10 @@ the originals and triage instead:
 
     bin/pod-stage-repo --out pods/NAME/copy src/engine.py src/tests.py
 
-It writes the copy, a `MANIFEST.tsv` (name, bytes, sha256, findings per
+Use a new output directory for each review; existing destinations are
+refused rather than reused. Reserved metadata names (`MANIFEST.tsv` and
+`FINDINGS.txt`) and ASCII case-insensitive basename collisions are refused
+before staging. It writes the copy, a `MANIFEST.tsv` (name, bytes, sha256, findings per
 file) and paste-safe `FINDINGS.txt` (pod-scan's masked excerpts, grouped
 by file, no host paths). Exit 2 means at least one file has findings:
 read them, and grant `bin/pod --allow` only for categories you can

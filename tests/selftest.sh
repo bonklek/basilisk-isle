@@ -280,6 +280,8 @@ grep -q "$sdir" "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS carry ho
 "$STAGE" --out "$tmp/stage3" --forbidden "$DENY" "$sdir/notes.md" "$tmp/sdir2/notes.md" >/dev/null 2>&1
 [ $? -eq 64 ] && ok || bad "stage-repo: a basename collision did not fail closed"
 
+bash "$ROOT/tests/stage-integrity.sh" && ok || bad "stage-repo: output integrity regression"
+
 # 7. launcher integrity (bin/pod; 12-12 guile-chain postmortem)
 # 7a. an -f source inside pods/NAME/ must survive the per-fire wipe
 mkdir -p "$ROOT/pods/t-inside/staged"
