@@ -312,8 +312,11 @@ FT=$(mktemp -d)
 printf 'x=1\n' > "$FT/frag.py"
 # dry run: one lane with escaped newlines expands and exits 0
 printf 't1\tfake:low\t%s/frag.py\tline one\\nline two\\n@RET@\n' "$FT" > "$FT/spec"
-printf 'THE RETURN PREAMBLE\n' > "$FT/ret"
-if bin/fleet -D -r "$FT/ret" "$FT/spec" 2>&1 | grep -q 'question .*chars'; then ok; else bad "fleet: dry run lost the question"; fi
+printf 'THE RETURN PREAMBLE & details\n' > "$FT/ret"
+expected=$(printf 'line one\nline two\nTHE RETURN PREAMBLE & details')
+out=$(bin/fleet -D -r "$FT/ret" "$FT/spec" 2>&1) \
+  && echo "$out" | grep -Fq "question ${#expected} chars" \
+  && ok || bad "fleet: dry run changed the question: $out"
 # missing fragment file is a hard spec error
 printf 't2\tfake:low\t%s/nope.py\tq\n' "$FT" > "$FT/bad.spec"
 bin/fleet -D "$FT/bad.spec" >/dev/null 2>&1 && bad "fleet: accepted missing fragment" || ok
