@@ -33,7 +33,7 @@ while i < len(args):
 ans, orig = pos[0], pos[1]
 uncloak = "-s" in args
 out = args[args.index("-o")+1] if "-o" in args else None
-t = pathlib.Path(ans).read_text()
+t = pathlib.Path(ans).read_text(encoding="utf-8")
 blocks = re.findall(r"```(?:python)?\n(.*?)```", t, re.S)
 if not blocks:
     print("UNFENCE: no fenced block in answer"); sys.exit(1)
@@ -41,20 +41,21 @@ cand = max(blocks, key=len)
 if not cand.endswith("\n"): cand += "\n"
 if uncloak:
     cand = re.sub(r"(\w) @ (\w)", r"\1@\2", cand)
+cand_bytes = cand.encode("utf-8")
 try:
-    compile(cand, "candidate", "exec"); ok = "COMPILES"
+    compile(cand_bytes, "candidate", "exec"); ok = "COMPILES"
 except SyntaxError as ex:
     ok = f"SYNTAX: {ex.msg} (line {ex.lineno})"
-o = pathlib.Path(orig).read_text()
-if not o.endswith("\n"): o += "\n"
-print(f"ORIG={len(o)} CAND={len(cand)} DELTA={len(cand)-len(o):+d} {ok}")
+orig_size = len(pathlib.Path(orig).read_bytes())
+cand_size = len(cand_bytes)
+print(f"ORIG={orig_size} CAND={cand_size} DELTA={cand_size-orig_size:+d} {ok}")
 m = re.search(r"BYTES=\s*(\d+)", t)
 if m:
-    print(f"CLAIM={m.group(1)} REAL={len(cand)} {'MATCH' if int(m.group(1))==len(cand) else 'MISMATCH'}")
+    print(f"CLAIM={m.group(1)} REAL={cand_size} {'MATCH' if int(m.group(1))==cand_size else 'MISMATCH'}")
 for line in t.splitlines():
     if "WHAT-THIS-MISSES" in line and line.strip() != "WHAT-THIS-MISSES":
         print("MISSES:", line.split("WHAT-THIS-MISSES",1)[1].strip().lstrip(": ").strip()[:300])
 if out:
-    pathlib.Path(out).write_text(cand); print(f"WROTE {out}")
+    pathlib.Path(out).write_bytes(cand_bytes); print(f"WROTE {out}")
 sys.exit(0 if ok == "COMPILES" else 2)
 PY
