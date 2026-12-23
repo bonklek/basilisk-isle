@@ -109,6 +109,11 @@ rm -rf "$out"; mkdir -p "$out/staged"
 for f in "${files[@]+"${files[@]}"}"; do cp "$f" "$out/staged/$(basename "$f")"; done
 if [ -n "$hold" ]; then rm -rf "$hold"; fi
 
+# One explicit list drives the scan, attachment arguments, and neutral copy.
+# A default shell glob omits dotfiles even though -f accepts them.
+staged=()
+for f in "${files[@]+"${files[@]}"}"; do staged+=("$out/staged/$(basename "$f")"); done
+
 # the wall that matters: nothing leaves unless the scanner passes it
 [ -z "$allow" ] || echo "$(date -u +%FT%TZ) --allow $allow: scan categories skipped for pod $name" >> "$out/allow.log"
 if [ "${POD_ALLOW:-0}" = 1 ]; then
@@ -124,7 +129,6 @@ else
     echo "# POD BLOCKED $(date -u +%FT%TZ) pod=$name: denylist missing or empty; nothing was sent" > "$out/blocked.txt"
     exit 2
   fi
-  shopt -s nullglob; staged=("$out"/staged/*); shopt -u nullglob
   # NB: assign inside `if !` on purpose - a bare scan_out=$(...) whose
   # command fails would abort the whole launcher under set -e before
   # the block branch could write its audit trail.
@@ -168,7 +172,7 @@ else
   if [ "${POD_NO_TOOLS:-0}" = 1 ]; then TOOLARG=(-nt); else TOOLARG=(-xt functions.bash,functions.edit,functions.write); fi
 fi
 atfiles=()
-for f in "${files[@]+"${files[@]}"}"; do atfiles+=("@$(basename "$f")"); done
+for f in "${staged[@]+"${staged[@]}"}"; do atfiles+=("@$(basename "$f")"); done
 # pi reads --system-prompt from a file when the value is an existing path;
 # the trailing newline keeps it text. "--" stops pi reading the question as
 # an option.
@@ -201,7 +205,7 @@ fi
 
 # run in a neutral temp dir so the agent never sees this repo's path or name
 work="$(mktemp -d "${TMPDIR:-/tmp}/pod.XXXXXX")"; trap 'rm -rf "$work"' EXIT
-cp -R "$out/staged/." "$work/"
+for f in "${staged[@]+"${staged[@]}"}"; do cp "$f" "$work/$(basename "$f")"; done
 rc=0
 if [ "$POD_ISOLATION" = container ]; then
   command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "POD_ISOLATION=container needs a running Docker daemon"
