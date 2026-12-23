@@ -24,6 +24,19 @@ die(){ echo "pod: $*" >&2; exit 64; }
 
 name="${1:?usage: pod NAME --model ... -f ... 'question'}"; shift
 [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$name" != *..* ]] || die "bad pod name: $name (use letters, digits, . _ -)"
+# Hold the tag until its child finishes scanning, copying, running and logging.
+# The outer process does not remove the lock on abnormal termination: an
+# interrupted child may still be active. Recover a stale lock only after
+# confirming no process for this tag is running.
+lock="$ROOT/pods/.locks/$name"
+mkdir -p "$ROOT/pods/.locks"
+if ! mkdir "$lock" 2>/dev/null; then
+  [ ! -d "$lock" ] || die "pod $name already active (or stale lock; verify the prior run stopped before removing its lock)"
+  die "could not acquire lock for pod $name"
+fi
+set +e
+(
+set -e
 model="${POD_MODEL:-}"; tools=""; system=""; allow=""; files=()
 while [ $# -gt 1 ]; do
   case "$1" in
@@ -229,3 +242,7 @@ else
 fi
 echo "POD $name done rc=$rc isolation=$POD_ISOLATION -> $out/out.txt ($(wc -c < "$out/out.txt" | tr -d ' ') bytes)"
 exit "$rc"
+)
+status=$?
+rmdir "$lock" || exit 64
+exit "$status"

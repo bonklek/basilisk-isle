@@ -296,6 +296,7 @@ grep -q 'codeword1' "$ROOT/pods/t-block/blocked.txt" && bad "launcher: blocked.t
 # 7d. the extra-token die names the common -f-A-B mistake (12-12 trio
 # launch: -f A B lost a whole pod fire, and the message was swallowed)
 poserr=$(POD_DRY=1 "$POD" t-pos "$PWD/share/forbidden.txt" "$PWD/README.md" "q" 2>&1)   && bad "launcher: extra token after -f value accepted"   || { case "$poserr" in *"missing -f"*) ok;; *) bad "launcher: extra-token die does not name the -f mistake: $poserr";; esac; }
+if bash tests/pod-same-tag.sh; then ok; else bad "same-tag pod isolation failed"; fi
 # 7c. POD_MODEL_STRICT refuses an id absent from the live registry
 if command -v pi >/dev/null; then
   POD_MODEL_STRICT=1 POD_DRY=1 POD_MODEL="selftest-nope/fake-id" "$POD" t-strict "q" >/dev/null 2>&1 \

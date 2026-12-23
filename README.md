@@ -32,6 +32,9 @@ The agent never receives anything you did not stage:
   evidence of what was refused survives even though nothing was sent.
   The whole `pods/` tree is generated output and gitignored — each fire
   wipes and re-creates `pods/NAME/`.
+  A second concurrent invocation of the same name is refused. An interrupted
+  launcher may leave a lock at `pods/.locks/NAME`. Verify the prior launcher and
+  its agent have stopped before removing that directory with `rmdir`.
 - `--model` — external agent to run; falls back to `$POD_MODEL`, and one
   of the two is required. A retired or typo'd id is not rejected by the
   runner: it answers as an unidentified passthrough behind a
