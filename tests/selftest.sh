@@ -308,6 +308,7 @@ if command -v pi >/dev/null; then
 fi
 
 # --- fleet + unfence: the merge tooling is tested without network ------
+if bash tests/fleet-preflight.sh; then ok; else bad "fleet preflight failed"; fi
 FT=$(mktemp -d)
 printf 'x=1\n' > "$FT/frag.py"
 # dry run: one lane with escaped newlines expands and exits 0
