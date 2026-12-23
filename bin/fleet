@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # bin/fleet - parallel dispatch of several pod lanes from one spec file.
 #
 # A fleet is a small set of pods fired together on pieces of one workload:
@@ -54,8 +54,8 @@ while IFS="$(printf '\t')" read -r tag model frag goal; do
   goal=$(printf '%b' "$goal")
   # @CONTRACT@/@RET@ expansion uses shell substitution (not sed) because
   # the preamble files are multi-line by design.
-  q=${goal//@CONTRACT@/$CON}
-  q=${q//@RET@/$RET}
+  q=${goal//@CONTRACT@/"$CON"}
+  q=${q//@RET@/"$RET"}
   dir=$(dirname "$frag")
   n=$((n+1))
   if [ -n "$d" ]; then
