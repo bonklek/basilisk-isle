@@ -326,6 +326,14 @@ printf 'x=3\n' > "$FT/orig.py"
 out=$(bin/unfence "$FT/ans.txt" "$FT/orig.py" 2>&1) && [ $? -eq 0 ] \
   && echo "$out" | grep -q 'DELTA=+4 COMPILES' && echo "$out" | grep -q 'MATCH' \
   && echo "$out" | grep -q 'MISSES.*none really' && ok || bad "unfence: valid answer misread: $out"
+# Unicode and a missing original newline: count actual on-disk bytes.
+printf 'x=1' > "$FT/orig-bytes.py"
+printf '```python\n# caf\303\251\n```\nBYTES=8\n' > "$FT/ans-bytes.txt"
+out=$(bin/unfence "$FT/ans-bytes.txt" "$FT/orig-bytes.py" -o "$FT/cand-bytes.py" 2>&1) \
+  && echo "$out" | grep -q 'ORIG=3 CAND=8 DELTA=+5 COMPILES' \
+  && echo "$out" | grep -q 'CLAIM=8 REAL=8 MATCH' \
+  && [ "$(wc -c < "$FT/cand-bytes.py")" -eq 8 ] \
+  && ok || bad "unfence: byte accounting disagrees with emitted file: $out"
 # byte claim mismatch is flagged
 printf '```python\nx=11\n```\nBYTES=999\n' > "$FT/ans2.txt"
 bin/unfence "$FT/ans2.txt" "$FT/orig.py" | grep -q MISMATCH && ok || bad "unfence: missed claim mismatch"
