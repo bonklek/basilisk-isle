@@ -59,7 +59,8 @@ The agent never receives anything you did not stage:
 ## The leak check
 
 Before anything leaves your machine, `bin/pod-scan` checks the staged
-copies, their filenames, the question and the system prompt. Any hit aborts
+copies (including explicitly staged dotfiles), their filenames, the question
+and the system prompt. Any hit aborts
 the pod with exit 2 and prints `where: category: masked excerpt`.
 
 - **Denylist** (`share/forbidden.txt`): client names, deal names, project
