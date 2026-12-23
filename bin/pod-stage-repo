@@ -60,7 +60,7 @@ for src in "${srcs[@]}"; do
   fnds=$("$SCAN" --denylist "$forbidden" "$out/$base" 2>&1 >/dev/null); rc=$?
   case $rc in
     0) n=0;;
-    2) printf '# %s\n%s\n' "$base" "$fnds" >> "$out/FINDINGS.txt"
+    2) printf '# staged file %s (MANIFEST row %s)\n%s\n' "$((staged + 1))" "$((staged + 2))" "$fnds" >> "$out/FINDINGS.txt"
        n=$(grep -c ": " <<<"$fnds");;
     *) die "scanner failed on $src (rc $rc)";;
   esac

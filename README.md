@@ -61,6 +61,7 @@ The agent never receives anything you did not stage:
 Before anything leaves your machine, `bin/pod-scan` checks the staged
 copies, their filenames, the question and the system prompt. Any hit aborts
 the pod with exit 2 and prints `where: category: masked excerpt`.
+Sensitive filenames or labels are replaced with numbered report IDs.
 
 - **Denylist** (`share/forbidden.txt`): client names, deal names, project
   codenames; one token per line, `#` lines are comments. Matched
@@ -124,8 +125,9 @@ the originals and triage instead:
     bin/pod-stage-repo --out pods/NAME/copy src/engine.py src/tests.py
 
 It writes the copy, a `MANIFEST.tsv` (name, bytes, sha256, findings per
-file) and paste-safe `FINDINGS.txt` (pod-scan's masked excerpts, grouped
-by file, no host paths). Exit 2 means at least one file has findings:
+file, for local review only) and paste-safe `FINDINGS.txt` (pod-scan's masked
+excerpts, grouped by numbered staged file and manifest row, no host paths).
+Exit 2 means at least one file has findings:
 read them, and grant `bin/pod --allow` only for categories you can
 justify file by file — the manifest then records exactly what the agent
 was shown, by hash.

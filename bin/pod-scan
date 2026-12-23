@@ -235,10 +235,20 @@ def scan_text(label, text, denylist, allow, findings):
                     findings.append((label, i, category, mask(m.group())))
 
 
-def scan_file(path, denylist, allow, findings):
-    label = os.path.basename(path)
-    # the filename is sent too
-    scan_text(label + " (filename)", label, denylist, allow, findings)
+def safe_report_label(label, denylist, fallback):
+    # A filename/label is itself data. Even if its category is allowed for
+    # the task, do not repeat a sensitive raw label in a paste-safe report.
+    label_findings = []
+    scan_text(fallback, label, denylist, [], label_findings)
+    unsafe_controls = any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in label)
+    return fallback if label_findings or unsafe_controls else label
+
+
+def scan_file(path, denylist, allow, findings, index):
+    filename = os.path.basename(path)
+    label = safe_report_label(filename, denylist, f"file #{index}")
+    # the original filename is still scanned, even if the report ID is opaque
+    scan_text(label + " (filename)", filename, denylist, allow, findings)
     ext = os.path.splitext(path)[1].lower()
     with open(path, "rb") as f:
         data = f.read()
@@ -274,10 +284,10 @@ def main():
         return 64
     denylist = load_denylist(a.denylist) if a.denylist else []
     findings = []
-    for label, text in a.text:
-        scan_text(label, text, denylist, allow, findings)
-    for path in a.paths:
-        scan_file(path, denylist, allow, findings)
+    for index, (label, text) in enumerate(a.text, 1):
+        scan_text(safe_report_label(label, denylist, f"text #{index}"), text, denylist, allow, findings)
+    for index, path in enumerate(a.paths, 1):
+        scan_file(path, denylist, allow, findings, index)
     for label, line, category, excerpt in findings:
         where = f"{label}:{line}" if line else label
         print(f"{where}: {category}: {excerpt}", file=sys.stderr)
