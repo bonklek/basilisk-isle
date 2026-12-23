@@ -36,35 +36,53 @@ done
 [ -x "$SCAN" ] || die "missing scanner: $SCAN"
 [ -f "$forbidden" ] || die "denylist $forbidden is missing (see POD_FORBIDDEN)"
 
-mkdir -p "$out" || die "cannot create $out"
-total_findings=0; staged=0
-names=(); srcof=()   # bash 3.2 on the host: no associative arrays
-: > "$out/FINDINGS.txt"
-manifest="$out/MANIFEST.tsv"
-: > "$manifest"
-printf 'name\tbytes\tsha256\tfindings\n' >> "$manifest"
+# Validate the entire flat namespace before creating anything. Review metadata
+# owns its reserved basenames; reject ASCII case variants for case-insensitive hosts.
+names=(); srcof=(); keys=()   # bash 3.2 on the host: no associative arrays
 for src in "${srcs[@]}"; do
   [ -f "$src" ] || die "not a file: $src"
-  base="$(basename "$src")"
+  base="${src##*/}"
+  case "$base" in
+    *$'\t'*|*$'\n'*|*$'\r'*) die "basename contains a manifest delimiter";;
+  esac
+  key=$(printf '%s' "$base" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  case "$key" in
+    manifest.tsv|findings.txt) die "reserved review metadata basename: $base";;
+  esac
   dup=""
-  if [ ${#names[@]} -gt 0 ]; then
-    for i in "${!names[@]}"; do
-      [ "${names[$i]}" = "$base" ] && dup="${srcof[$i]}"
+  if [ ${#keys[@]} -gt 0 ]; then
+    for i in "${!keys[@]}"; do
+      [ "${keys[$i]}" = "$key" ] && dup="${srcof[$i]}"
     done
   fi
   [ -z "$dup" ] || die "basename collision: $base (from $src and $dup)"
-  names+=("$base"); srcof+=("$src")
-  cp "$src" "$out/$base"
-  bytes=$(wc -c < "$out/$base" | tr -d ' ')
-  sh=$(shasum -a 256 "$out/$base" | cut -d' ' -f1)
+  names+=("$base"); srcof+=("$src"); keys+=("$key")
+done
+
+# A fresh directory prevents stale staged data, metadata symlink clobbering,
+# source/output aliasing and two callers reusing the same destination.
+mkdir -p -- "$(dirname -- "$out")" || die "cannot create parent of $out"
+mkdir -m 700 -- "$out" || die "output must be a new directory: $out"
+total_findings=0; staged=0
+: > "$out/FINDINGS.txt" || die "cannot write findings"
+manifest="$out/MANIFEST.tsv"
+printf 'name\tbytes\tsha256\tfindings\n' > "$manifest" || die "cannot write manifest"
+for i in "${!names[@]}"; do
+  src="${srcof[$i]}"; base="${names[$i]}"
+  [ ! -e "$out/$base" ] && [ ! -L "$out/$base" ] || die "staged basename collision: $base"
+  cp -- "$src" "$out/$base" || die "cannot copy $src"
+  bytes=$(wc -c < "$out/$base") || die "cannot count bytes for $base"
+  bytes=$(printf '%s' "$bytes" | tr -d ' ')
+  sh=$(shasum -a 256 < "$out/$base") || die "cannot hash $base"
+  sh="${sh%% *}"
   fnds=$("$SCAN" --denylist "$forbidden" "$out/$base" 2>&1 >/dev/null); rc=$?
   case $rc in
     0) n=0;;
-    2) printf '# %s\n%s\n' "$base" "$fnds" >> "$out/FINDINGS.txt"
+    2) printf '# %s\n%s\n' "$base" "$fnds" >> "$out/FINDINGS.txt" || die "cannot write findings"
        n=$(grep -c ": " <<<"$fnds");;
     *) die "scanner failed on $src (rc $rc)";;
   esac
-  printf '%s\t%s\t%s\t%s\n' "$base" "$bytes" "$sh" "$n" >> "$manifest"
+  printf '%s\t%s\t%s\t%s\n' "$base" "$bytes" "$sh" "$n" >> "$manifest" || die "cannot write manifest"
   total_findings=$((total_findings + n)); staged=$((staged + 1))
 done
 echo "STAGED $staged file(s) into $out; MANIFEST written; findings: $total_findings"
