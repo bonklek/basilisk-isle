@@ -121,7 +121,7 @@ else
     scan+=(--denylist "$POD_FORBIDDEN")
   elif [ "${POD_NO_DENYLIST:-0}" != 1 ]; then
     echo "POD BLOCKED: denylist $POD_FORBIDDEN is missing or empty (set POD_NO_DENYLIST=1 to run on patterns only)" >&2
-    echo "# POD BLOCKED $(date -u +%FT%TZ) pod=$name: denylist missing or empty; nothing was sent" > "$out/blocked.txt"
+    echo "# POD BLOCKED $(date -u +%FT%TZ): denylist missing or empty; nothing was sent" > "$out/blocked.txt"
     exit 2
   fi
   shopt -s nullglob; staged=("$out"/staged/*); shopt -u nullglob
@@ -130,7 +130,7 @@ else
   # the block branch could write its audit trail.
   if ! scan_out="$("${scan[@]}" "${staged[@]+"${staged[@]}"}" 2>&1)"; then
     printf '%s\n' "$scan_out" > "$out/scan.log"
-    { echo "# POD BLOCKED $(date -u +%FT%TZ) pod=$name: masked scan record below; nothing was sent";
+    { echo "# POD BLOCKED $(date -u +%FT%TZ): masked scan record below; nothing was sent";
       sed -n '1,40p' "$out/scan.log"; } > "$out/blocked.txt"
     printf '%s\n' "$scan_out" >&2
     echo "POD BLOCKED: sensitive data found (see above; masked record pods/$name/blocked.txt); nothing was sent" >&2

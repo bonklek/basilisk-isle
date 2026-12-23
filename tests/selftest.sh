@@ -273,7 +273,8 @@ cp "$sdir/notes.md" "$tmp/sdir2/notes.md"
 "$STAGE" --out "$tmp/stage2" --forbidden "$DENY" "$sdir/notes.md" "$sdir/risky.py" >/dev/null 2>&1
 [ $? -eq 2 ] && ok || bad "stage-repo: a finding did not exit 2"
 [ -f "$tmp/stage2/notes.md" ] && [ -f "$tmp/stage2/risky.py" ] && ok || bad "stage-repo: findings did not still write the copy"
-grep -q '^# risky.py$' "$tmp/stage2/FINDINGS.txt" && ok || bad "stage-repo: FINDINGS does not group under the file name"
+grep -q '^# staged file 2 (MANIFEST row 3)$' "$tmp/stage2/FINDINGS.txt" && ok || bad "stage-repo: FINDINGS does not group under a manifest row"
+expect_pass "paste-safe finding labels" bash "$ROOT/tests/report-labels.sh"
 grep -q 'codeword1' "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS leaked a raw token" || ok
 grep -q "$sdir" "$tmp/stage2/FINDINGS.txt" && bad "stage-repo: FINDINGS carry host paths (not paste-safe)" || ok
 [ "$(awk -F'\t' '$1=="risky.py"{print $4}' "$tmp/stage2/MANIFEST.tsv")" -ge 1 ] && ok || bad "stage-repo: MANIFEST findings count wrong for the dirty file"
